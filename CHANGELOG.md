@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.0]
+
+- `warp-session-launcher` — decline with a note: after "No", a second dialog offers "Reject with a note to the agent", and the note returns in the tool result as a correction the agent retries once with, instead of a dead-end boolean.
+- `warp-session-launcher` — resolve and show the effective parameters. An omitted `model` means this session's model, not pi's global default; `thinking` resolves through the scoped pin, the caller's level, `modelThinkingLevels`, then `defaultThinkingLevel`, and the preview tags each value with its origin.
+- `warp-session-launcher` — validate `thinking` against `getSupportedThinkingLevels(model)`: an explicitly unsupported level is an error listing what the model supports; a clamped derived default is reported as a note.
+- `warp-session-launcher` — constrain the `model` parameter to the session's scoped models when the list is short (`≤ 24`), and replace the whole-catalogue error dump with fuzzy "closest available" suggestions plus the caller's model.
+- `warp-session-launcher` — `promptGuidelines` telling the agent to inherit model/thinking unless asked otherwise, never invent model ids, and treat a decline-with-note as the correction.
+
 ## [1.1.1]
 
 - `session-name-tool` — re-assert pi's tab title on `agent_end` after a rename, so the Warp tab reflects it despite rpiv-warp's spinner suffix (captured at `agent_start`) and title pop clobbering mid-run renames.

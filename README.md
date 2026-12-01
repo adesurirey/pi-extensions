@@ -36,6 +36,21 @@ single tab config (`~/.warp/tab_configs/pi_warp_session_launcher.toml`) and
 opens it via `warp://tab_config/<name>`. Only registers inside Warp on macOS,
 and never inside pi-subagents children.
 
+Parameters are resolved, not guessed. Omitting `model` means *this* session's
+model (never pi's global default, which is typically a cheap model at low
+effort), and the approval dialog shows the values the new session will really
+boot with, tagged with where each came from (`← this session`, `← pi settings`,
+`← scoped model pin`). Thinking is resolved in order: the scoped model's pin,
+the caller's level, `modelThinkingLevels[model]`, then `defaultThinkingLevel`,
+and always checked against `getSupportedThinkingLevels(model)`: a level the
+model cannot do is an error for the agent, and a clamped derived default is
+reported as a note. Declining the dialog is not a dead end — the second step
+offers "Reject with a note to the agent", and the note comes back in the tool
+result as a correction, so the agent can relaunch once with the right
+parameters. With a short scoped model list (`enabledModels` / `--models`), the
+`model` parameter is an enum of exactly those refs; otherwise it is free text
+with fuzzy "closest available" suggestions on a typo.
+
 ### warp-subagent-status
 
 Keeps Warp showing the tab as active while pi-subagents async runs are

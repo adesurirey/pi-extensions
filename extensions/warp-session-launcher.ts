@@ -8,6 +8,12 @@
  * The prompt lives in the OS temp dir and is read with `$(cat …)` so arbitrary
  * text survives shell quoting. Nothing needs cleaning up.
  *
+ * The approval dialog shows the *effective* model and thinking level, always
+ * resolved and passed explicitly: a launch that omits them would otherwise
+ * quietly boot on pi's global default (a cheap model at low effort) instead of
+ * the calling session's model. When the human declines, they can leave a note
+ * that comes back to the agent as a correction to retry with.
+ *
  * Only registers inside Warp on macOS, and never inside pi-subagents children.
  * Not related to the npm `rpiv-warp` package (Warp notifications).
  */
@@ -20,7 +26,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 
-import { StringEnum, Type } from "@earendil-works/pi-ai";
+import { clampThinkingLevel, getSupportedThinkingLevels, StringEnum, Type, type Api, type Model } from "@earendil-works/pi-ai";
 import { defineTool, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 const execFileAsync = promisify(execFile);
@@ -31,8 +37,33 @@ const TAB_CONFIG_PATH = path.join(os.homedir(), ".warp", "tab_configs", `${TAB_C
 // Warp reads the Tab Config while handling the URI; hold the file this long before another launch may overwrite it.
 const TAB_CONFIG_HOLD_MS = 1500;
 const PROMPT_PREVIEW_CHARS = 400;
+// Above this many models the parameter reads better as free text: the enum would bloat the request.
+const MAX_MODEL_ENUM = 24;
 
 const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+type ThinkingLevel = (typeof THINKING_LEVELS)[number];
+
+/** Where a launch parameter came from, shown next to it in the preview. */
+type Origin = "agent" | "caller" | "settings" | "scoped" | "none";
+
+const ORIGIN_LABELS: Record<Origin, string> = {
+	agent: "",
+	caller: "  ← this session",
+	settings: "  ← pi settings",
+	scoped: "  ← scoped model pin",
+	none: "",
+};
+
+const DECLINE_WITH_NOTE_OPTION = "Reject with a note to the agent";
+const DECLINE_OPTION = "Decline without a note";
+
+/** The slice of pi's settings the launcher reads, all optional. */
+type LaunchSettings = {
+	defaultProvider?: string;
+	defaultModel?: string;
+	defaultThinkingLevel?: ThinkingLevel;
+	modelThinkingLevels?: Record<string, ThinkingLevel>;
+};
 
 function isInsideWarpOnMac(): boolean {
 	return process.platform === "darwin" && process.env.TERM_PROGRAM === "WarpTerminal";
@@ -49,23 +80,190 @@ function shellQuote(value: string): string {
 // JSON string escapes (\" \\ \n \uXXXX) are valid TOML basic-string escapes.
 const tomlString = (value: string): string => JSON.stringify(value);
 
-function resolveModelRef({ ctx, model }: { ctx: ExtensionContext; model: string }): string {
-	if (/:[a-z]+$/.test(model)) {
-		throw new Error(`Pass the thinking level via "thinking", not as a ":level" suffix on the model ("${model}").`);
+const modelRef = (model: Model<Api>): string => `${model.provider}/${model.id}`;
+
+function launchSettings(pi: ExtensionAPI): LaunchSettings {
+	const read = (pi as { getSettings?: () => LaunchSettings }).getSettings;
+	return read?.call(pi) ?? {};
+}
+
+function editDistance(a: string, b: string): number {
+	const rows = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array<number>(b.length).fill(0)]);
+	for (let j = 1; j <= b.length; j += 1) rows[0][j] = j;
+	for (let i = 1; i <= a.length; i += 1) {
+		for (let j = 1; j <= b.length; j += 1) {
+			const substitute = rows[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1);
+			rows[i][j] = Math.min(rows[i - 1][j] + 1, rows[i][j - 1] + 1, substitute);
+		}
 	}
+	return rows[a.length][b.length];
+}
+
+function suggestModelRefs({
+	query,
+	available,
+	limit = 3,
+}: {
+	query: string;
+	available: readonly Model<Api>[];
+	limit?: number;
+}): string[] {
+	const needle = query.trim().toLowerCase();
+	if (!needle) return [];
+	const threshold = Math.min(4, Math.max(2, Math.ceil(needle.length / 3)));
+	return available
+		.map((model) => {
+			const ref = modelRef(model).toLowerCase();
+			const id = model.id.toLowerCase();
+			const distance = Math.min(editDistance(needle, ref), editDistance(needle, id));
+			const contained = ref.includes(needle) || id.includes(needle) ? -2 : 0;
+			return { ref: modelRef(model), score: distance + contained };
+		})
+		.filter((candidate) => candidate.score <= threshold)
+		.sort((a, b) => a.score - b.score)
+		.slice(0, limit)
+		.map((candidate) => candidate.ref);
+}
+
+function unknownModelMessage({ ctx, requested }: { ctx: ExtensionContext; requested: string }): string {
+	const suggestions = suggestModelRefs({ query: requested, available: ctx.modelRegistry.getAvailable() });
+	const current = ctx.model ? modelRef(ctx.model) : undefined;
+	return [
+		`Unknown or unavailable model "${requested}".`,
+		suggestions.length > 0 ? `Closest available: ${suggestions.join(", ")}.` : undefined,
+		current ? `This session is running ${current}; omit "model" to inherit it.` : undefined,
+	]
+		.filter((part): part is string => Boolean(part))
+		.join(" ");
+}
+
+function findModel({ ctx, requested }: { ctx: ExtensionContext; requested: string }): Model<Api> {
 	const available = ctx.modelRegistry.getAvailable();
-	const slash = model.indexOf("/");
+	const slash = requested.indexOf("/");
 	if (slash > 0) {
-		const provider = model.slice(0, slash);
-		const id = model.slice(slash + 1);
-		if (available.some((m) => m.provider === provider && m.id === id)) return model;
+		const provider = requested.slice(0, slash);
+		const id = requested.slice(slash + 1);
+		const exact = available.find((m) => m.provider === provider && m.id === id);
+		if (exact) return exact;
 	}
-	const byId = available.filter((m) => m.id === model);
-	if (byId.length === 1) return `${byId[0].provider}/${byId[0].id}`;
-	const candidates = (byId.length > 1 ? byId : available).map((m) => `${m.provider}/${m.id}`);
-	throw new Error(
-		`${byId.length > 1 ? "Ambiguous" : "Unknown or unavailable"} model "${model}". Use one of: ${candidates.join(", ")}`,
-	);
+	const byId = available.filter((m) => m.id === requested);
+	if (byId.length === 1) return byId[0];
+	if (byId.length > 1) {
+		throw new Error(`Ambiguous model "${requested}": ${byId.map(modelRef).join(", ")}. Pass it as "provider/id".`);
+	}
+	throw new Error(unknownModelMessage({ ctx, requested }));
+}
+
+function defaultModelFromSettings({
+	ctx,
+	settings,
+}: {
+	ctx: ExtensionContext;
+	settings: LaunchSettings;
+}): Model<Api> | undefined {
+	const id = settings.defaultModel;
+	if (!id) return undefined;
+	const available = ctx.modelRegistry.getAvailable();
+	const provider = settings.defaultProvider;
+	const withProvider = provider ? available.find((m) => m.provider === provider && m.id === id) : undefined;
+	return withProvider ?? available.find((m) => m.id === id);
+}
+
+function scopedThinkingPin({ ctx, model }: { ctx: ExtensionContext; model?: Model<Api> }): ThinkingLevel | undefined {
+	if (!model) return undefined;
+	return ctx.scopedModels.find((scoped) => scoped.model.provider === model.provider && scoped.model.id === model.id)
+		?.thinkingLevel;
+}
+
+function resolveThinking({
+	ctx,
+	settings,
+	model,
+	modelOrigin,
+	requested,
+	notes,
+}: {
+	ctx: ExtensionContext;
+	settings: LaunchSettings;
+	model?: Model<Api>;
+	modelOrigin: Origin;
+	requested?: ThinkingLevel;
+	notes: string[];
+}): { thinking?: ThinkingLevel; thinkingOrigin: Origin } {
+	const supported: readonly ThinkingLevel[] = model ? getSupportedThinkingLevels(model) : THINKING_LEVELS;
+
+	// An explicit level the model cannot do is a mistake worth reporting, not something to silently clamp.
+	if (requested) {
+		if (model && !supported.includes(requested)) {
+			throw new Error(
+				`Thinking level "${requested}" is not supported by ${modelRef(model)}. Supported: ${supported.join(", ")}.`,
+			);
+		}
+		return { thinking: requested, thinkingOrigin: "agent" };
+	}
+
+	const candidates: Array<{ level?: ThinkingLevel; origin: Origin }> = [
+		{ level: scopedThinkingPin({ ctx, model }), origin: "scoped" },
+		{ level: modelOrigin === "caller" ? ctx.thinkingLevel : undefined, origin: "caller" },
+		{ level: model ? settings.modelThinkingLevels?.[modelRef(model)] : undefined, origin: "settings" },
+		{ level: settings.defaultThinkingLevel, origin: "settings" },
+	];
+	const chosen = candidates.find((candidate) => candidate.level !== undefined);
+	if (!chosen?.level) return { thinking: undefined, thinkingOrigin: "none" };
+
+	if (model && !supported.includes(chosen.level)) {
+		const clamped = clampThinkingLevel(model, chosen.level);
+		notes.push(`"${chosen.level}" thinking is not supported by ${modelRef(model)}; launched with "${clamped}".`);
+		return { thinking: clamped, thinkingOrigin: chosen.origin };
+	}
+	return { thinking: chosen.level, thinkingOrigin: chosen.origin };
+}
+
+type Launch = {
+	model?: Model<Api>;
+	modelOrigin: Origin;
+	thinking?: ThinkingLevel;
+	thinkingOrigin: Origin;
+	notes: string[];
+};
+
+/**
+ * Resolve the parameters the child session will actually boot with: an omitted
+ * model means "this session's model", never pi's global default, and every
+ * value is validated against what the model supports.
+ */
+function resolveLaunch({
+	ctx,
+	settings,
+	requested,
+}: {
+	ctx: ExtensionContext;
+	settings: LaunchSettings;
+	requested: { model?: string; thinking?: ThinkingLevel };
+}): Launch {
+	const notes: string[] = [];
+	let model: Model<Api> | undefined;
+	let modelOrigin: Origin = "none";
+	if (requested.model) {
+		model = findModel({ ctx, requested: requested.model });
+		modelOrigin = "agent";
+	} else if (ctx.model) {
+		model = ctx.model;
+		modelOrigin = "caller";
+	} else {
+		model = defaultModelFromSettings({ ctx, settings });
+		modelOrigin = model ? "settings" : "none";
+	}
+
+	const { thinking, thinkingOrigin } = resolveThinking({
+		ctx,
+		settings,
+		model,
+		modelOrigin,
+		requested: requested.thinking,
+		notes,
+	});
+	return { model, modelOrigin, thinking, thinkingOrigin, notes };
 }
 
 async function resolveCwd({ ctx, cwd }: { ctx: ExtensionContext; cwd?: string }): Promise<string> {
@@ -144,121 +342,267 @@ async function openInWarp({ tabConfig }: { tabConfig: string }): Promise<void> {
 	await new Promise((resolve) => setTimeout(resolve, TAB_CONFIG_HOLD_MS));
 }
 
+const modelLabel = (launch: Launch): string =>
+	launch.model ? `${modelRef(launch.model)}${ORIGIN_LABELS[launch.modelOrigin]}` : "(pi default)";
+
+const thinkingLabel = (launch: Launch): string =>
+	launch.thinking ? `${launch.thinking}${ORIGIN_LABELS[launch.thinkingOrigin]}` : "(pi default)";
+
 function describeLaunch({
-	model,
-	thinking,
+	launch,
 	name,
 	cwd,
 	prompt,
 }: {
-	model?: string;
-	thinking?: string;
+	launch: Launch;
 	name: string;
 	cwd: string;
 	prompt: string;
 }): string {
-	const preview = prompt.length > PROMPT_PREVIEW_CHARS ? `${prompt.slice(0, PROMPT_PREVIEW_CHARS)}…` : prompt;
+	const preview =
+		prompt.length > PROMPT_PREVIEW_CHARS
+			? `${prompt.slice(0, PROMPT_PREVIEW_CHARS)}… (${prompt.length} chars total)`
+			: prompt;
 	return [
 		`Name:     ${name}`,
-		`Model:    ${model ?? "(pi default)"}`,
-		`Thinking: ${thinking ?? "(pi default)"}`,
+		`Model:    ${modelLabel(launch)}`,
+		`Thinking: ${thinkingLabel(launch)}`,
 		`Cwd:      ${cwd}`,
+		...launch.notes.map((note) => `Note:     ${note}`),
 		"",
 		preview,
 	].join("\n");
 }
 
-const warpLaunchSessionTool = defineTool({
-	name: TOOL_NAME,
-	label: "Warp: launch Pi session",
-	description:
-		"Open a NEW, independent, interactive Pi session in a new Warp terminal tab, started with the given prompt. " +
-		"The user works with that session directly; its output is NOT returned to you. " +
-		"Use it only when the user asks to start/launch/spin off a separate Pi session or tab. " +
-		"For delegating work whose result you need, use subagents instead. The user must approve each launch.",
-	promptSnippet: "Open a new interactive Pi session in a new Warp tab (user-facing, fire-and-forget)",
-	// Pi's extension dialogs share one slot: a parallel call's confirm would replace this one and leave it unresolved forever.
-	executionMode: "sequential",
-	parameters: Type.Object({
-		prompt: Type.String({ description: "Initial prompt sent to the new session." }),
-		model: Type.Optional(
-			Type.String({ description: 'Model as "provider/id" (e.g. "anthropic/claude-opus-5-5"). Defaults to pi default.' }),
-		),
-		thinking: Type.Optional(StringEnum(THINKING_LEVELS, { description: "Thinking level. Defaults to pi default." })),
-		name: Type.String({
-			description: "Short, descriptive session display name (e.g. 'NUM-123 refactor auth'). Always choose one yourself.",
-		}),
-		cwd: Type.Optional(
-			Type.String({ description: "Working directory for the new session. Defaults to the current cwd." }),
-		),
-	}),
+type Approval = { kind: "approved" } | { kind: "declined" } | { kind: "declined-with-note"; note: string };
 
-	async execute(_toolCallId, params, signal, _onUpdate, ctx) {
-		if (!isInsideWarpOnMac()) {
-			return {
-				content: [{ type: "text", text: "Not running inside Warp on macOS; no session was launched." }],
-				details: { launched: false },
-			};
-		}
-		if (!ctx.hasUI) throw new Error("Launching a Warp session requires user approval, but no UI is available.");
+/**
+ * Approve, then on "no" offer a way to say *what* is wrong: the note comes back
+ * to the agent as a correction, so it can retry with the right parameters
+ * instead of only learning that it failed.
+ */
+async function requestApproval({
+	ctx,
+	signal,
+	summary,
+}: {
+	ctx: ExtensionContext;
+	signal?: AbortSignal;
+	summary: string;
+}): Promise<Approval> {
+	const approved = await ctx.ui.confirm("Launch Pi session in a new Warp tab?", summary, { signal });
+	if (approved) return { kind: "approved" };
 
-		const prompt = params.prompt.trim();
-		if (!prompt) throw new Error("prompt must not be empty.");
-		const model = params.model ? resolveModelRef({ ctx, model: params.model }) : undefined;
-		const name = params.name.trim();
-		if (!name) throw new Error("name must not be empty: choose a short, descriptive session name.");
-		const cwd = await resolveCwd({ ctx, cwd: params.cwd });
-		const { thinking } = params;
+	const next = await ctx.ui.select(
+		"Launch declined — what should the agent do?",
+		[DECLINE_WITH_NOTE_OPTION, DECLINE_OPTION],
+		{ signal },
+	);
+	if (next !== DECLINE_WITH_NOTE_OPTION) return { kind: "declined" };
 
-		const approved = await ctx.ui.confirm(
-			"Launch Pi session in a new Warp tab?",
-			describeLaunch({ model, thinking, name, cwd, prompt }),
-			{ signal },
+	const note = (await ctx.ui.editor("What should the agent change before relaunching?", ""))?.trim();
+	return note ? { kind: "declined-with-note", note } : { kind: "declined" };
+}
+
+function attemptedFor({ launch, name, cwd }: { launch: Launch; name: string; cwd: string }) {
+	return {
+		model: launch.model ? modelRef(launch.model) : undefined,
+		thinking: launch.thinking,
+		name,
+		cwd,
+	};
+}
+
+function declinedResult({ launch, name, cwd }: { launch: Launch; name: string; cwd: string }) {
+	return {
+		content: [{ type: "text" as const, text: "The user declined the launch. Do not retry unless they ask again." }],
+		details: { launched: false, declinedWithFeedback: false, attempted: attemptedFor({ launch, name, cwd }) },
+	};
+}
+
+function declinedWithNoteResult({
+	launch,
+	name,
+	cwd,
+	note,
+}: {
+	launch: Launch;
+	name: string;
+	cwd: string;
+	note: string;
+}) {
+	const attempted = attemptedFor({ launch, name, cwd });
+	return {
+		content: [
+			{
+				type: "text" as const,
+				text: [
+					"The user declined this launch and left you a correction. Nothing was launched.",
+					"",
+					"Note from the user:",
+					note,
+					"",
+					`Attempted: model ${attempted.model ?? "(pi default)"} · thinking ${attempted.thinking ?? "(pi default)"} · name ${attempted.name} · cwd ${attempted.cwd}`,
+					"Apply the note and call warp_launch_session once more with the corrected parameters. Do not ask the user to confirm the same plan again.",
+				].join("\n"),
+			},
+		],
+		details: { launched: false, declinedWithFeedback: true, note, attempted },
+	};
+}
+
+async function launchSession({
+	ctx,
+	launch,
+	name,
+	cwd,
+	prompt,
+}: {
+	ctx: ExtensionContext;
+	launch: Launch;
+	name: string;
+	cwd: string;
+	prompt: string;
+}) {
+	const sessionId = randomUUID();
+	const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-warp-session-"));
+	const promptFile = path.join(tempDir, "prompt.md");
+	await fs.writeFile(promptFile, prompt, "utf8");
+
+	const model = launch.model ? modelRef(launch.model) : undefined;
+	const command = buildPiCommand({ model, thinking: launch.thinking, name, sessionId, promptFile });
+	const tabConfig = buildTabConfig({ cwd, command });
+	await serialized(() => openInWarp({ tabConfig }));
+	const sessionFileGlob = `${shellQuote(sessionDirFor({ ctx, cwd }))}/*_${sessionId}.jsonl`;
+
+	return {
+		content: [
+			{
+				type: "text" as const,
+				text: [
+					`Launched a new Pi session in a Warp tab (session id ${sessionId}).`,
+					`Name: ${name} · model: ${modelLabel(launch)} · thinking: ${thinkingLabel(launch)} · cwd: ${cwd}`,
+					...launch.notes,
+					`Resume later from that cwd with: pi --session ${sessionId}`,
+					"",
+					`To check on it later, read its live transcript (JSONL, appended per completed message): ${sessionFileGlob}`,
+					"Don't cat/read it whole: its first lines hold the full system prompt and tool list. Use e.g.",
+					`  tail -n 20 ${sessionFileGlob} | jq -c 'select(.type=="message") | .message | {role, stopReason, content: (.content | if type=="string" then .[:300] else map((.text // .name // .type) | .[:300])[:5] end)}'`,
+				].join("\n"),
+			},
+		],
+		details: {
+			launched: true,
+			sessionId,
+			name,
+			model,
+			thinking: launch.thinking,
+			cwd,
+			command,
+			sessionFileGlob,
+			modelOrigin: launch.modelOrigin,
+			thinkingOrigin: launch.thinkingOrigin,
+			notes: launch.notes,
+		},
+	};
+}
+
+function modelParameter(modelRefs: readonly string[]) {
+	if (modelRefs.length === 0 || modelRefs.length > MAX_MODEL_ENUM) {
+		return Type.Optional(
+			Type.String({
+				description: 'Model as "provider/id" (e.g. "anthropic/claude-opus-5-5"). Omit to inherit this session\'s model.',
+			}),
 		);
-		if (signal?.aborted) {
-			return {
-				content: [{ type: "text", text: "The launch was cancelled before approval. No session was launched." }],
-				details: { launched: false },
-			};
-		}
-		if (!approved) {
-			return {
-				content: [{ type: "text", text: "The user declined the launch. Do not retry unless they ask again." }],
-				details: { launched: false },
-			};
-		}
+	}
+	return Type.Optional(
+		StringEnum([...modelRefs] as [string, ...string[]], {
+			description: "Model as \"provider/id\", limited to this session's scoped models. Omit to inherit this session's model.",
+		}),
+	);
+}
 
-		const sessionId = randomUUID();
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-warp-session-"));
-		const promptFile = path.join(tempDir, "prompt.md");
-		await fs.writeFile(promptFile, prompt, "utf8");
+function buildTool(pi: ExtensionAPI, { modelRefs }: { modelRefs: readonly string[] }) {
+	return defineTool({
+		name: TOOL_NAME,
+		label: "Warp: launch Pi session",
+		description:
+			"Open a NEW, independent, interactive Pi session in a new Warp terminal tab, started with the given prompt. " +
+			"The user works with that session directly; its output is NOT returned to you. " +
+			"The user approves every launch, and the dialog shows the model and thinking level the new session will really " +
+			"run with, resolved and inherited from this session when you omit them. " +
+			"If the user declines with a note, that note is the correction: apply it and retry once. " +
+			"Use it only when the user asks to start/launch/spin off a separate Pi session or tab. " +
+			"For delegating work whose result you need, use subagents instead.",
+		promptSnippet: "Open a new interactive Pi session in a new Warp tab (user-facing, fire-and-forget)",
+		promptGuidelines: [
+			"warp_launch_session: omit model and thinking to inherit this session's model and thinking level; pass them only when the user asked for a different model or effort.",
+			"warp_launch_session: never guess or invent a model id — use one it lists/accepts, or omit it.",
+			"warp_launch_session: when it returns declinedWithFeedback, treat the user's note as the correction, apply it, and retry the launch once; if declined again, stop and ask.",
+		],
+		// Pi's extension dialogs share one slot: a parallel call's confirm would replace this one and leave it unresolved forever.
+		executionMode: "sequential",
+		parameters: Type.Object({
+			prompt: Type.String({ description: "Initial prompt sent to the new session." }),
+			model: modelParameter(modelRefs),
+			thinking: Type.Optional(StringEnum(THINKING_LEVELS, { description: "Thinking level. Omit to inherit this session's." })),
+			name: Type.String({
+				description: "Short, descriptive session display name (e.g. 'NUM-123 refactor auth'). Always choose one yourself.",
+			}),
+			cwd: Type.Optional(
+				Type.String({ description: "Working directory for the new session. Defaults to the current cwd." }),
+			),
+		}),
 
-		const command = buildPiCommand({ model, thinking, name, sessionId, promptFile });
-		const tabConfig = buildTabConfig({ cwd, command });
-		await serialized(() => openInWarp({ tabConfig }));
-		const sessionFileGlob = `${shellQuote(sessionDirFor({ ctx, cwd }))}/*_${sessionId}.jsonl`;
+		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+			if (!isInsideWarpOnMac()) {
+				return {
+					content: [{ type: "text", text: "Not running inside Warp on macOS; no session was launched." }],
+					details: { launched: false },
+				};
+			}
+			if (!ctx.hasUI) throw new Error("Launching a Warp session requires user approval, but no UI is available.");
 
-		return {
-			content: [
-				{
-					type: "text",
-					text: [
-						`Launched a new Pi session in a Warp tab (session id ${sessionId}).`,
-						`Name: ${name} · model: ${model ?? "pi default"} · thinking: ${thinking ?? "pi default"} · cwd: ${cwd}`,
-						`Resume later from that cwd with: pi --session ${sessionId}`,
-						"",
-						`To check on it later, read its live transcript (JSONL, appended per completed message): ${sessionFileGlob}`,
-						"Don't cat/read it whole: its first lines hold the full system prompt and tool list. Use e.g.",
-						`  tail -n 20 ${sessionFileGlob} | jq -c 'select(.type=="message") | .message | {role, stopReason, content: (.content | if type=="string" then .[:300] else map((.text // .name // .type) | .[:300])[:5] end)}'`,
-					].join("\n"),
-				},
-			],
-			details: { launched: true, sessionId, name, model, thinking, cwd, command, sessionFileGlob },
-		};
-	},
-});
+			const prompt = params.prompt.trim();
+			if (!prompt) throw new Error("prompt must not be empty.");
+			const name = params.name.trim();
+			if (!name) throw new Error("name must not be empty: choose a short, descriptive session name.");
+			const launch = resolveLaunch({
+				ctx,
+				settings: launchSettings(pi),
+				requested: { model: params.model, thinking: params.thinking },
+			});
+			const cwd = await resolveCwd({ ctx, cwd: params.cwd });
+
+			const approval = await requestApproval({
+				ctx,
+				signal,
+				summary: describeLaunch({ launch, name, cwd, prompt }),
+			});
+			if (signal?.aborted) {
+				return {
+					content: [{ type: "text", text: "The launch was cancelled before approval. No session was launched." }],
+					details: { launched: false },
+				};
+			}
+			if (approval.kind === "declined-with-note") {
+				return declinedWithNoteResult({ launch, name, cwd, note: approval.note });
+			}
+			if (approval.kind === "declined") return declinedResult({ launch, name, cwd });
+
+			return launchSession({ ctx, launch, name, cwd, prompt });
+		},
+	});
+}
 
 export default function (pi: ExtensionAPI) {
 	if (!isInsideWarpOnMac() || isSubagentChild()) return;
-	pi.registerTool(warpLaunchSessionTool);
+	pi.registerTool(buildTool(pi, { modelRefs: [] }));
+	// Scoped models are only readable from a session context, so the variant that
+	// constrains `model` to them registers at session start, before the first request.
+	pi.on("session_start", (_event, ctx) => {
+		const modelRefs = [...new Set(ctx.scopedModels.map((scoped) => modelRef(scoped.model)))];
+		if (modelRefs.length === 0) return;
+		pi.registerTool(buildTool(pi, { modelRefs }));
+	});
 }
