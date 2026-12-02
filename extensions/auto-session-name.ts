@@ -94,6 +94,7 @@ const SKILL_FILE_PATTERN = /skills\/([\w.-]+)\/SKILL\.md/g;
 const SKILL_COMMAND_PATTERN = /\/skill:([\w.-]+)/g;
 
 let attemptsUsed = 0;
+let warningShown = false;
 
 function extractTextParts(content: unknown): string[] {
 	if (typeof content === "string") return [content];
@@ -205,27 +206,27 @@ const TOPIC_PROMPT = [
 ].join("\n");
 
 function resolveConfiguredModel(ctx: ExtensionContext, config: AutoSessionNameConfig) {
+	const warn = (message: string) => {
+		if (warningShown) return;
+		warningShown = true;
+		ctx.hasUI && ctx.ui.notify(`auto-session-name: ${message}`, "warning");
+	};
 	const modelSpec = config.model;
 	if (!modelSpec || typeof modelSpec !== "string" || !modelSpec.includes("/")) {
-		if (!attemptsUsed) ctx.hasUI && ctx.ui.notify('auto-session-name: autoSessionName.model must be "provider/modelId" — extension inactive', "warning");
+		warn('autoSessionName.model must be "provider/modelId" — extension inactive');
 		return undefined;
 	}
 	const slash = modelSpec.indexOf("/");
 	const model = ctx.modelRegistry.find(modelSpec.slice(0, slash), modelSpec.slice(slash + 1));
 	if (!model) {
-		if (!attemptsUsed) ctx.hasUI && ctx.ui.notify(`auto-session-name: model ${modelSpec} not found`, "warning");
+		warn(`model ${modelSpec} not found`);
 		return undefined;
 	}
 	if (!ctx.modelRegistry.hasConfiguredAuth(model)) {
-		if (!attemptsUsed) ctx.hasUI && ctx.ui.notify(`auto-session-name: no auth configured for ${modelSpec}`, "warning");
+		warn(`no auth configured for ${modelSpec}`);
 		return undefined;
 	}
 	return model;
-}
-
-/** Mirrors pi core's updateTerminalTitle; see session-name-tool.ts. */
-function buildTitle(ctx: ExtensionContext, sessionName: string | undefined): string {
-	return sessionName ? `π - ${sessionName} - ${basename(ctx.cwd)}` : `π - ${basename(ctx.cwd)}`;
 }
 
 export default function (pi: ExtensionAPI) {
@@ -240,21 +241,33 @@ export default function (pi: ExtensionAPI) {
 		const settings = pi.getSettings() as Record<string, unknown>;
 		const config = settings?.autoSessionName as AutoSessionNameConfig | undefined;
 		if (!config || !config.model) {
-			if (!attemptsUsed) ctx.hasUI && ctx.ui.notify("auto-session-name: set autoSessionName.model in settings to activate", "info");
+			if (!warningShown) {
+				warningShown = true;
+				ctx.hasUI && ctx.ui.notify("auto-session-name: set autoSessionName.model in settings to activate", "info");
+			}
 			return;
 		}
 
 		const transcript = buildTranscript(ctx, config.transcriptMaxLength ?? DEFAULTS.transcriptMaxLength);
 		if (transcript.assistantTurns < (config.minTurns ?? DEFAULTS.minTurns)) return;
 		if (attemptsUsed >= (config.maxAttempts ?? DEFAULTS.maxAttempts)) return;
-		attemptsUsed += 1;
 
 		const model = resolveConfiguredModel(ctx, config);
 		if (!model) return;
+		attemptsUsed += 1;
 
 		// Fire and forget: the rename lands while idle, costing the session
 		// neither a turn nor latency. The name is re-checked after the model
 		// call so a manual rename mid-flight is never overwritten.
+		//
+		// Staleness: any captured pi/ctx access throws once the session is
+		// replaced or disposed (reload, /new, print-mode exit), which can happen
+		// while the model call is in flight. Capture what post-await code needs
+		// up front, keep every post-await access guarded, and refund the attempt
+		// on staleness so the next settled retry is free.
+		const hasUI = ctx.hasUI;
+		const project = basename(ctx.cwd);
+		const notify = hasUI ? ctx.ui.notify.bind(ctx.ui) : undefined;
 		const run = (async () => {
 			try {
 				const response = await ctx.modelRegistry.complete(
@@ -276,8 +289,7 @@ export default function (pi: ExtensionAPI) {
 					.join("\n");
 
 				if (pi.getSessionName()?.trim()) return;
-				const topic = normalizeTopic(rawTopic, config.topicMaxLength ?? DEFAULTS.topicMaxLength);
-				if (!topic) return;
+				const topic = normalizeTopic(rawTopic, config.topicMaxLength ?? DEFAULTS.topicMaxLength);				if (!topic) return;
 
 				const name = assembleName(
 					config,
@@ -288,13 +300,21 @@ export default function (pi: ExtensionAPI) {
 				if (!name) return;
 
 				pi.setSessionName(name);
-				ctx.hasUI && ctx.ui.notify(`auto-session-name: renamed to "${name}"`, "info");
+				notify?.(`auto-session-name: renamed to "${name}"`, "info");
 				// Deferred so it lands after any same-cycle title write.
 				setTimeout(() => {
-					ctx?.ui?.setTitle?.(buildTitle(ctx, pi.getSessionName()));
+					try {
+						const sessionName = pi.getSessionName()?.trim();
+						ctx?.ui?.setTitle?.(sessionName ? `π - ${sessionName} - ${project}` : `π - ${project}`);
+					} catch {
+						// Stale ctx: pi core's own session_info_changed write stands.
+					}
 				}, 0);
-			} catch {
-				// Bounded by maxAttempts across later settles; stay silent after that.
+			} catch (err) {
+				// Staleness is not a model failure: refund the attempt so the next
+				// agent_settled retries for free. Other failures stay bounded by
+				// maxAttempts across later settles, silent after that.
+				if (err instanceof Error && err.message.includes("stale")) attemptsUsed -= 1;
 			}
 		})();
 		void run;

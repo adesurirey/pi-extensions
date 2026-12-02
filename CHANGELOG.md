@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.4.1]
+
+- `auto-session-name` — survive session invalidation: a reload, `/new` or session disposal while the side-model call is in flight used to throw on the post-call rename and silently burn one of the retry attempts. Failed attempts are now refunded on staleness and retried free on the next settle, post-await code never touches a possibly-stale ctx unguarded, and configuration warnings (missing model, no auth) are shown once instead of being dead code.
+
 ## [1.4.0]
 
 - `auto-session-name` — names unnamed sessions automatically after enough transcript exists for a relevant name, using a cheap configurable side model for the topic while the name shape is assembled deterministically in code ({ticket} from a regex, {verb} from the invoked skill, validated truncation). Costs the session neither a turn nor latency: it fires on `agent_settled`, fire-and-forget. Inert until an `autoSessionName.model` is configured in settings, so defaults impose nobody's conventions; shape, ticket pattern and verb map are settings (`autoSessionName` key, global and project). Only ever renames unnamed sessions — manual `/name` and any other naming always wins.
