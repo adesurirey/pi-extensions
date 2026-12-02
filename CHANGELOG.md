@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.4.3]
+
+- `auto-session-name` — configurable `thinking` for the topic call (default "off"): the request goes out via the provider-neutral `streamSimple` path, where "off" maps to omitting the reasoning option, which the OpenAI-compatible adapters turn into an explicit reasoning-off request (previously the level was implicit — omitting the option had the same effect, but only by adapter convention, and the session's `modelThinkingLevels` pin never applied here).
+
 ## [1.4.2]
 
 - `auto-session-name` — fix the verb (and ticket) being lost in any session longer than the model excerpt: skill and ticket detection ran over the truncated tail sent to the model, so a skill invoked at session start (e.g. `/skill:investigate`) never reached the name. Detection now runs over the full transcript; only the topic prompt sees the excerpt. The verb is also the first invoked skill that maps to a slug — the session-defining one — instead of the last, so a helper skill the agent loads mid-session (e.g. aircall-metabase) cannot displace it.

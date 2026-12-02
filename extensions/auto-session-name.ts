@@ -59,6 +59,8 @@ type TranscriptEntry = {
 interface AutoSessionNameConfig {
 	/** Side model as "provider/modelId" (e.g. "llmgateway/together-ai/glm-5.3-flash"). Required to activate. */
 	model?: string;
+	/** Provider-neutral thinking level for the topic call. Default "off" — omitted at the API level, which the OpenAI-compatible adapters turn into an explicit reasoning-off request. */
+	thinking?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 	/** Assistant turns that must exist before naming fires. Default 6. */
 	minTurns?: number;
 	/** Model-call attempts before giving up for the session. Default 3. */
@@ -231,6 +233,12 @@ function resolveConfiguredModel(ctx: ExtensionContext, config: AutoSessionNameCo
 	return model;
 }
 
+/** "off" maps to omitting the reasoning option; the adapter then sends an explicit off. */
+function thinkingOption(config: AutoSessionNameConfig) {
+	const thinking = config.thinking;
+	return !thinking || thinking === "off" ? undefined : thinking;
+}
+
 export default function (pi: ExtensionAPI) {
 	if (process.env.PI_SUBAGENT_CHILD) {
 		return;
@@ -272,19 +280,21 @@ export default function (pi: ExtensionAPI) {
 		const notify = hasUI ? ctx.ui.notify.bind(ctx.ui) : undefined;
 		const run = (async () => {
 			try {
-				const response = await ctx.modelRegistry.complete(
-					model,
-					{
-						messages: [
-							{
-								role: "user" as const,
-								content: [{ type: "text" as const, text: TOPIC_PROMPT.replace("{{TRANSCRIPT}}", transcript.excerpt) }],
-								timestamp: Date.now(),
-							},
-						],
-					},
-					{ cacheRetention: "none" },
-				);
+				const response = await ctx.modelRegistry
+					.streamSimple(
+						model,
+						{
+							messages: [
+								{
+									role: "user" as const,
+									content: [{ type: "text" as const, text: TOPIC_PROMPT.replace("{{TRANSCRIPT}}", transcript.excerpt) }],
+									timestamp: Date.now(),
+								},
+							],
+						},
+						{ reasoning: thinkingOption(config), cacheRetention: "none" },
+					)
+					.result();
 				const rawTopic = response.content
 					.filter((c): c is { type: "text"; text: string } => c.type === "text")
 					.map((c) => c.text)

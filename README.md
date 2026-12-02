@@ -127,6 +127,7 @@ never imposes anyone's conventions:
 // ~/.pi/agent/settings.json (or project settings)
 "autoSessionName": {
   "model": "llmgateway/together-ai/glm-5.3-flash", // required to activate
+  "thinking": "off",        // reasoning for the topic call; "off" sends an explicit reasoning-off request
   "minTurns": 6,            // assistant turns before naming fires
   "maxAttempts": 3,         // model-call retries across settles
   "transcriptMaxLength": 6000,
