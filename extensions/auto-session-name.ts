@@ -75,7 +75,7 @@ interface AutoSessionNameConfig {
 	topicMaxLength?: number;
 	/** Max characters for the whole name. Default 50. */
 	nameMaxLength?: number;
-	/** Skill name → verb slug. The session's last invoked skill fills {verb}. Default {}. */
+	/** Skill name → verb slug. The first invoked skill that maps to a slug fills {verb}. Default {}. */
 	verbs?: Record<string, string>;
 }
 
@@ -121,8 +121,8 @@ function extractToolCallLines(content: unknown): string[] {
 	return lines;
 }
 
-/** Compact user/assistant excerpt; tool call args truncated to keep the prompt small. */
-function buildTranscript(ctx: ExtensionContext, maxLength: number): { text: string; assistantTurns: number } {
+/** Full-history detection text plus the compact excerpt the model sees. */
+function buildTranscript(ctx: ExtensionContext, maxLength: number): { fullText: string; excerpt: string; assistantTurns: number } {
 	const lines: string[] = [];
 	let assistantTurns = 0;
 	for (const entry of ctx.sessionManager.buildContextEntries() as TranscriptEntry[]) {
@@ -134,7 +134,8 @@ function buildTranscript(ctx: ExtensionContext, maxLength: number): { text: stri
 			.trim();
 		if (body) lines.push(`${role === "user" ? "User" : "Assistant"}: ${body}`);
 	}
-	return { text: lines.join("\n\n").slice(-maxLength), assistantTurns };
+	const fullText = lines.join("\n\n");
+	return { fullText, excerpt: fullText.slice(-maxLength), assistantTurns };
 }
 
 function detectTicket(transcript: string, pattern: string | undefined): string | undefined {
@@ -146,20 +147,21 @@ function detectTicket(transcript: string, pattern: string | undefined): string |
 	}
 }
 
-/** The last skill invoked drives the session; its slug fills {verb}. */
+/** The first invoked skill with a verb slug defines the session (e.g. `/skill:investigate` at start). */
 function detectVerb(transcript: string, verbs: Record<string, string>): string | undefined {
-	let lastSkill: string | undefined;
-	let lastIndex = -1;
+	const slugs = new Map(Object.entries(verbs).map(([skill, verb]) => [skill.toLowerCase(), verb]));
+	const positions: { index: number; skill: string }[] = [];
 	for (const pattern of [SKILL_FILE_PATTERN, SKILL_COMMAND_PATTERN]) {
 		pattern.lastIndex = 0;
 		for (const match of transcript.matchAll(pattern)) {
-			if (match.index > lastIndex) {
-				lastIndex = match.index;
-				lastSkill = match[1];
-			}
+			positions.push({ index: match.index, skill: match[1].toLowerCase() });
 		}
 	}
-	return lastSkill ? verbs[lastSkill] : undefined;
+	for (const { skill } of positions.sort((a, b) => a.index - b.index)) {
+		const verb = slugs.get(skill);
+		if (verb) return verb;
+	}
+	return undefined;
 }
 
 function normalizeTopic(raw: string, topicMaxLength: number): string {
@@ -276,7 +278,7 @@ export default function (pi: ExtensionAPI) {
 						messages: [
 							{
 								role: "user" as const,
-								content: [{ type: "text" as const, text: TOPIC_PROMPT.replace("{{TRANSCRIPT}}", transcript.text) }],
+								content: [{ type: "text" as const, text: TOPIC_PROMPT.replace("{{TRANSCRIPT}}", transcript.excerpt) }],
 								timestamp: Date.now(),
 							},
 						],
@@ -293,9 +295,9 @@ export default function (pi: ExtensionAPI) {
 
 				const name = assembleName(
 					config,
-					detectTicket(transcript.text, config.ticketPattern),
+					detectTicket(transcript.fullText, config.ticketPattern),
 					topic,
-					detectVerb(transcript.text, config.verbs ?? DEFAULTS.verbs),
+					detectVerb(transcript.fullText, config.verbs ?? DEFAULTS.verbs),
 				);
 				if (!name) return;
 

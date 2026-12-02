@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.4.2]
+
+- `auto-session-name` — fix the verb (and ticket) being lost in any session longer than the model excerpt: skill and ticket detection ran over the truncated tail sent to the model, so a skill invoked at session start (e.g. `/skill:investigate`) never reached the name. Detection now runs over the full transcript; only the topic prompt sees the excerpt. The verb is also the first invoked skill that maps to a slug — the session-defining one — instead of the last, so a helper skill the agent loads mid-session (e.g. aircall-metabase) cannot displace it.
+
 ## [1.4.1]
 
 - `auto-session-name` — survive session invalidation: a reload, `/new` or session disposal while the side-model call is in flight used to throw on the post-call rename and silently burn one of the retry attempts. Failed attempts are now refunded on staleness and retried free on the next settle, post-await code never touches a possibly-stale ctx unguarded, and configuration warnings (missing model, no auth) are shown once instead of being dead code.

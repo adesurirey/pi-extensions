@@ -108,9 +108,11 @@ fire-and-forget — the session pays neither a turn nor latency.
 The name shape is never trusted to the model. Code assembles it from slots:
 
 - `{ticket}` — first match of a configurable regex over the transcript.
-- `{verb}` — the slug for the last skill actually invoked in the session,
-  detected from the read tool calls that load `skills/<name>/SKILL.md` and
-  `/skill:` commands.
+- `{verb}` — the slug for the first invoked skill that maps to a verb (the
+  session-defining one, e.g. `/skill:investigate` at start), detected from
+  read tool calls to `skills/<name>/SKILL.md` and `/skill:` commands. Ticket
+  and verb are detected over the **full transcript**; only the model's topic
+  prompt sees the truncated excerpt.
 - `{topic}` — the only model-generated slot: 2-3 lowercase words naming the
   dominant subject. A validator reshapes the reply (lowercase ASCII,
   hyphen-separated, whole-word truncation), so a bad response degrades the
