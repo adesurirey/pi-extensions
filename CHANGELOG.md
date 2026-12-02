@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.3.0]
+
+- `warp-session-launcher` — every launched prompt ends with a "Your launcher" block: the parent session's name and id, so a child knows who to escalate to. With `pi-intercom` installed it also carries the exact `send` call (`noWake: true`, never `ask`) and the rule that the child only escalates when the human says so; the launch result now returns the child's session id with the matching way to answer it. Replaces the manual clipboard relay between a launcher session and the sessions it launched.
+
 ## [1.2.0]
 
 - `warp-session-launcher` — decline with a note: after "No", a second dialog offers "Reject with a note to the agent", and the note returns in the tool result as a correction the agent retries once with, instead of a dead-end boolean.

@@ -314,6 +314,28 @@ function buildPiCommand({
 	return `${args.map(shellQuote).join(" ")} -- "$(cat ${shellQuote(promptFile)})"`;
 }
 
+/**
+ * Appended to every launched prompt: who launched the child, and the only
+ * crossing the human authorises. pi-intercom is optional, so the block
+ * degrades to naming the launcher instead of promising a tool that is absent.
+ */
+function launcherHandoff({ ctx, intercom }: { ctx: ExtensionContext; intercom: boolean }): string {
+	const parentId = ctx.sessionManager.getSessionId();
+	const parentName = ctx.sessionManager.getSessionName() ?? "your launcher";
+	if (!intercom) {
+		return `## Your launcher\nLaunched by Pi session "${parentName}" (id ${parentId}). Arnaud relays anything it needs to know.`;
+	}
+	return [
+		"## Your launcher",
+		`You were launched by Pi session "${parentName}" (id ${parentId}). Arnaud is your first responder: report blockers in this tab.`,
+		'When Arnaud says "ask your parent" or "ask the orchestrator", send it:',
+		`  intercom({ action: "send", to: "${parentId}", noWake: true, message: "<the question>" })`,
+		"noWake queues the question in the launcher's session without starting a turn there. Then tell Arnaud and wait:",
+		'when he answers, it arrives here as a message. Never send on your own initiative, never use "ask", never message',
+		"another session.",
+	].join("\n");
+}
+
 function buildTabConfig({ cwd, command }: { cwd: string; command: string }): string {
 	return [
 		`name = ${tomlString("Pi session launcher (last launch)")}`,
@@ -457,17 +479,21 @@ async function launchSession({
 	name,
 	cwd,
 	prompt,
+	handoff,
+	intercom,
 }: {
 	ctx: ExtensionContext;
 	launch: Launch;
 	name: string;
 	cwd: string;
 	prompt: string;
+	handoff: string;
+	intercom: boolean;
 }) {
 	const sessionId = randomUUID();
 	const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-warp-session-"));
 	const promptFile = path.join(tempDir, "prompt.md");
-	await fs.writeFile(promptFile, prompt, "utf8");
+	await fs.writeFile(promptFile, `${prompt}\n\n${handoff}`, "utf8");
 
 	const model = launch.model ? modelRef(launch.model) : undefined;
 	const command = buildPiCommand({ model, thinking: launch.thinking, name, sessionId, promptFile });
@@ -484,6 +510,12 @@ async function launchSession({
 					`Name: ${name} · model: ${modelLabel(launch)} · thinking: ${thinkingLabel(launch)} · cwd: ${cwd}`,
 					...launch.notes,
 					`Resume later from that cwd with: pi --session ${sessionId}`,
+					...(intercom
+						? [
+								`It can reach you, and you can reach it, over pi-intercom: intercom({ action: "send", to: "${sessionId}", message: "..." }).`,
+								"Send to it only when the user asks you to; it was told never to message you on its own.",
+							]
+						: []),
 					"",
 					`To check on it later, read its live transcript (JSONL, appended per completed message): ${sessionFileGlob}`,
 					"Don't cat/read it whole: its first lines hold the full system prompt and tool list. Use e.g.",
@@ -539,6 +571,7 @@ function buildTool(pi: ExtensionAPI, { modelRefs }: { modelRefs: readonly string
 			"warp_launch_session: omit model and thinking to inherit this session's model and thinking level; pass them only when the user asked for a different model or effort.",
 			"warp_launch_session: never guess or invent a model id — use one it lists/accepts, or omit it.",
 			"warp_launch_session: when it returns declinedWithFeedback, treat the user's note as the correction, apply it, and retry the launch once; if declined again, stop and ask.",
+			"warp_launch_session: a launched session is reachable over pi-intercom by the session id in the result; message it only when the user asks you to.",
 		],
 		// Pi's extension dialogs share one slot: a parallel call's confirm would replace this one and leave it unresolved forever.
 		executionMode: "sequential",
@@ -573,6 +606,8 @@ function buildTool(pi: ExtensionAPI, { modelRefs }: { modelRefs: readonly string
 				requested: { model: params.model, thinking: params.thinking },
 			});
 			const cwd = await resolveCwd({ ctx, cwd: params.cwd });
+			// pi-intercom is a separate package: only promise it when this session actually has it.
+			const intercom = pi.getAllTools().some((tool) => tool.name === "intercom");
 
 			const approval = await requestApproval({
 				ctx,
@@ -590,7 +625,15 @@ function buildTool(pi: ExtensionAPI, { modelRefs }: { modelRefs: readonly string
 			}
 			if (approval.kind === "declined") return declinedResult({ launch, name, cwd });
 
-			return launchSession({ ctx, launch, name, cwd, prompt });
+			return launchSession({
+				ctx,
+				launch,
+				name,
+				cwd,
+				prompt,
+				handoff: launcherHandoff({ ctx, intercom }),
+				intercom,
+			});
 		},
 	});
 }

@@ -51,6 +51,16 @@ parameters. With a short scoped model list (`enabledModels` / `--models`), the
 `model` parameter is an enum of exactly those refs; otherwise it is free text
 with fuzzy "closest available" suggestions on a typo.
 
+Every launched prompt ends with a "Your launcher" block naming the parent
+session, so a child knows who it answers to. When `pi-intercom` is installed,
+the block also carries the one crossing the human authorises —
+`intercom({ action: "send", to: "<parent>", noWake: true, … })`, used only when
+the human says "ask your parent" — and the launch result gives the launcher the
+child's session id to answer with. `ask` is ruled out on purpose: it would let
+the launcher reply without the human reading the question, and it blocks the
+child. Without `pi-intercom` the block degrades to naming the launcher instead
+of promising a tool the session does not have.
+
 ### warp-subagent-status
 
 Keeps Warp showing the tab as active while pi-subagents async runs are
