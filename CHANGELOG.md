@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.4.0]
+
+- `auto-session-name` — names unnamed sessions automatically after enough transcript exists for a relevant name, using a cheap configurable side model for the topic while the name shape is assembled deterministically in code ({ticket} from a regex, {verb} from the invoked skill, validated truncation). Costs the session neither a turn nor latency: it fires on `agent_settled`, fire-and-forget. Inert until an `autoSessionName.model` is configured in settings, so defaults impose nobody's conventions; shape, ticket pattern and verb map are settings (`autoSessionName` key, global and project). Only ever renames unnamed sessions — manual `/name` and any other naming always wins.
+
 ## [1.3.0]
 
 - `warp-session-launcher` — every launched prompt ends with a "Your launcher" block: the parent session's name and id, so a child knows who to escalate to. With `pi-intercom` installed it also carries the exact `send` call (`noWake: true`, never `ask`) and the rule that the child only escalates when the human says so; the launch result now returns the child's session id with the matching way to answer it. Replaces the manual clipboard relay between a launcher session and the sessions it launched.

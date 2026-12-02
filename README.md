@@ -94,3 +94,56 @@ Contract:
 Never registers inside pi-subagents children. The aircall-skills repo's
 `investigate`, `implement`, `plan`, `release-microservice` and
 `dual-investigate` skills call this tool.
+
+### auto-session-name
+
+Names unnamed sessions automatically, so skills don't have to: an early
+"implement NUM-123" says nothing about the session, so instead of naming at
+skill start on the session's own model (an extra tool-call turn of cost,
+latency and attention in every skill), this extension waits until the
+transcript has enough context for a *relevant* name, then asks a cheap
+configurable side model for the topic. Fires on `agent_settled`,
+fire-and-forget — the session pays neither a turn nor latency.
+
+The name shape is never trusted to the model. Code assembles it from slots:
+
+- `{ticket}` — first match of a configurable regex over the transcript.
+- `{verb}` — the slug for the last skill actually invoked in the session,
+  detected from the read tool calls that load `skills/<name>/SKILL.md` and
+  `/skill:` commands.
+- `{topic}` — the only model-generated slot: 2-3 lowercase words naming the
+  dominant subject. A validator reshapes the reply (lowercase ASCII,
+  hyphen-separated, whole-word truncation), so a bad response degrades the
+  topic, never the shape.
+
+Config lives in the `autoSessionName` settings key (global and project
+settings merge, like any pi setting). Defaults are deliberately generic and
+the extension is **inert until `model` is configured** — installing this repo
+never imposes anyone's conventions:
+
+```jsonc
+// ~/.pi/agent/settings.json (or project settings)
+"autoSessionName": {
+  "model": "llmgateway/together-ai/glm-5.3-flash", // required to activate
+  "minTurns": 6,            // assistant turns before naming fires
+  "maxAttempts": 3,         // model-call retries across settles
+  "transcriptMaxLength": 6000,
+  "shape": "{ticket}-{topic}-{verb}",       // used when a ticket matches
+  "fallbackShape": "{topic}-{verb}",        // used when no ticket matches
+  "ticketPattern": "\\bnum-\\d+\\b",        // lowercase into {ticket}
+  "topicMaxLength": 25,
+  "nameMaxLength": 50,
+  "verbs": { "plan": "plan", "implement": "implement", "investigate": "investigate", "dual-investigate": "dual-investigate" }
+}
+```
+
+Guards:
+
+- Only renames **unnamed** sessions; the name is re-checked after the model
+  call, so a manual `/name` mid-flight always wins.
+- Bounded retries: model-call failures retry on later settles up to
+  `maxAttempts`, then the session stays unnamed.
+- Never registers inside pi-subagents children.
+
+Warp tab: after renaming it re-asserts pi's title deferred, the same contract
+as `session-name-tool`.
