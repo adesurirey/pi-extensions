@@ -107,16 +107,34 @@ fire-and-forget — the session pays neither a turn nor latency.
 
 The name shape is never trusted to the model. Code assembles it from slots:
 
-- `{ticket}` — first match of a configurable regex over the transcript.
-- `{verb}` — the slug for the first invoked skill that maps to a verb (the
-  session-defining one, e.g. `/skill:investigate` at start), detected from
-  read tool calls to `skills/<name>/SKILL.md` and `/skill:` commands. Ticket
-  and verb are detected over the **full transcript**; only the model's topic
-  prompt sees the truncated excerpt.
+- `{ticket}` — a ticket **the human named in their own messages**, first match
+  of a configurable regex. Never from the agent's narration or tool calls (an
+  agent that reads a memory note or a git log mentions other people's tickets),
+  never from injected context (Basic Memory recall, hook blocks), and never
+  from expanded `<skill>…</skill>` bodies, which carry example ids.
+- `{verb}` — the slug for the session-defining skill: the one invoked in the
+  human's message (`<skill name="…">`, `/skill:`), else the first skill loaded
+  by a read of `skills/<name>/SKILL.md`, mapped through the `verbs` table.
 - `{topic}` — the only model-generated slot: 2-3 lowercase words naming the
   dominant subject. A validator reshapes the reply (lowercase ASCII,
-  hyphen-separated, whole-word truncation), so a bad response degrades the
-  topic, never the shape.
+  hyphen-separated, whole-word truncation, ticket ids stripped), so a bad
+  response degrades the topic, never the shape.
+
+Both detections read the **full transcript**, never the truncated excerpt the
+model sees (that is why a skill invoked at session start still reaches the
+name): the ticket within the human's messages, the verb across all of them.
+
+Who picks ticket and verb is `selection`:
+
+- `"rule"` (default) — the first candidate wins. Deterministic, no model
+  judgement, immune to hallucination.
+- `"model"` — the same side-model call is also handed two closed candidate
+  lists (the ids the human typed, each with its context; the skills invoked in
+  order) and chooses from them, so it can tell the session's ticket from one
+  mentioned as prior art, and can answer `NONE`. Code validates every choice
+  against those lists: an id that was not a candidate, or a verb outside the
+  `verbs` table, is rejected and the rule result stands. The model selects, it
+  never invents.
 
 Config lives in the `autoSessionName` settings key (global and project
 settings merge, like any pi setting). Defaults are deliberately generic and
@@ -131,6 +149,8 @@ never imposes anyone's conventions:
   "minTurns": 6,            // assistant turns before naming fires
   "maxAttempts": 3,         // model-call retries across settles
   "transcriptMaxLength": 6000,
+  "selection": "rule",      // "rule" (deterministic) or "model" (selects from the candidate lists, validated)
+  "maxTicketCandidates": 8,
   "shape": "{ticket}-{topic}-{verb}",       // used when a ticket matches
   "fallbackShape": "{topic}-{verb}",        // used when no ticket matches
   "ticketPattern": "\\bnum-\\d+\\b",        // lowercase into {ticket}

@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.0]
+
+- `auto-session-name` — `{ticket}` now comes only from the human: detection reads the user's own messages, skipping injected context (Basic Memory recall, hook blocks) and stripping expanded `<skill>…</skill>` bodies. The agent narrating "your NUM-7693 change" or reading a note titled `num-7910 …` used to define the session's ticket, so sessions where the human gave no id were named after someone else's ticket; they now get `fallbackShape` (`{verb}-{topic}`) as designed. Verified against the session history: three names that were wrong become right, every correct ticket survives.
+- `auto-session-name` — new `selection` setting (`"rule"` default, `"model"`): in model mode the same side-model call also receives two closed candidate lists — the ticket ids the human typed (with context) and the skills invoked in order — and picks from them, so it can prefer the target ticket over one mentioned as prior art and can answer `NONE`. Code validates the choice against the candidate lists (an unknown id or a verb outside the `verbs` table is rejected and the rule result stands), so the model selects but never invents. `maxTicketCandidates` bounds the list (default 8).
+- `auto-session-name` — `{verb}` now also reads the skill *invoked* in the human's message (`<skill name="…">`, pi's expansion of `/some-skill`), not just SKILL.md reads, so the session-defining skill outranks helper skills the agent loads later.
+- `auto-session-name` — the topic validator strips ticket ids, so a ticket can only enter a name through the `{ticket}` slot.
+
 ## [1.4.3]
 
 - `auto-session-name` — configurable `thinking` for the topic call (default "off"): the request goes out via the provider-neutral `streamSimple` path, where "off" maps to omitting the reasoning option, which the OpenAI-compatible adapters turn into an explicit reasoning-off request (previously the level was implicit — omitting the option had the same effect, but only by adapter convention, and the session's `modelThinkingLevels` pin never applied here).
