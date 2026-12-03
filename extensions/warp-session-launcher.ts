@@ -604,7 +604,7 @@ function modelParameter(modelRefs: readonly string[]) {
 	);
 }
 
-function buildTool(pi: ExtensionAPI, { modelRefs }: { modelRefs: readonly string[] }) {
+function buildTool(pi: ExtensionAPI, { modelRefs, convention }: { modelRefs: readonly string[]; convention?: NameConvention }) {
 	return defineTool({
 		name: TOOL_NAME,
 		label: "Warp: launch Pi session",
@@ -629,7 +629,7 @@ function buildTool(pi: ExtensionAPI, { modelRefs }: { modelRefs: readonly string
 			prompt: Type.String({ description: "Initial prompt sent to the new session." }),
 			model: modelParameter(modelRefs),
 			thinking: Type.Optional(StringEnum(THINKING_LEVELS, { description: "Thinking level. Omit to inherit this session's." })),
-			name: nameParameter({ convention: nameConvention(pi) }),
+			name: nameParameter({ convention }),
 			cwd: Type.Optional(
 				Type.String({ description: "Working directory for the new session. Defaults to the current cwd." }),
 			),
@@ -688,12 +688,18 @@ function buildTool(pi: ExtensionAPI, { modelRefs }: { modelRefs: readonly string
 
 export default function (pi: ExtensionAPI) {
 	if (!isInsideWarpOnMac() || isSubagentChild()) return;
+	// pi.getSettings() is an action method: forbidden while extensions load, so
+	// the convention-based `name` description can only be built at session
+	// start. The base tool registers with the generic description and is
+	// re-registered here — the same override pattern the scoped-models variant
+	// already uses.
 	pi.registerTool(buildTool(pi, { modelRefs: [] }));
 	// Scoped models are only readable from a session context, so the variant that
 	// constrains `model` to them registers at session start, before the first request.
 	pi.on("session_start", (_event, ctx) => {
 		const modelRefs = [...new Set(ctx.scopedModels.map((scoped) => modelRef(scoped.model)))];
-		if (modelRefs.length === 0) return;
-		pi.registerTool(buildTool(pi, { modelRefs }));
+		const convention = nameConvention(pi);
+		if (modelRefs.length === 0 && !convention) return;
+		pi.registerTool(buildTool(pi, { modelRefs, convention }));
 	});
 }

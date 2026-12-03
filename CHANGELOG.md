@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.6.1]
+
+- `warp-session-launcher` — fix a crash at startup: `pi.getSettings()` is an action method and may not be called while extensions load, so reading the naming convention during tool registration aborted the whole extension load and pi refused to start. The base tool registers with the generic `name` description; the convention-based one is built at `session_start` and re-registered, the same override pattern the scoped-models variant already uses.
+
 ## [1.6.0]
 
 - `warp-session-launcher` — launched sessions follow the `autoSessionName` naming convention: the `name` parameter's description is built from the settings key's `shape`, `fallbackShape`, `verbs` and `nameMaxLength` (the same config auto-session-name enforces), so the agent composing the name is taught the pattern — lowercase, hyphen-separated, verb from the allowed list — and the convention is edited in one place. Templates are embedded as-is, never as a hardcoded example, so a later settings change cannot contradict the prompt. Without the key, the previous generic description applies.
