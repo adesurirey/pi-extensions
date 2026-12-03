@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.6.0]
+
+- `warp-session-launcher` — launched sessions follow the `autoSessionName` naming convention: the `name` parameter's description is built from the settings key's `shape`, `fallbackShape`, `verbs` and `nameMaxLength` (the same config auto-session-name enforces), so the agent composing the name is taught the pattern — lowercase, hyphen-separated, verb from the allowed list — and the convention is edited in one place. Templates are embedded as-is, never as a hardcoded example, so a later settings change cannot contradict the prompt. Without the key, the previous generic description applies.
+
 ## [1.5.0]
 
 - `auto-session-name` — `{ticket}` now comes only from the human: detection reads the user's own messages, skipping injected context (Basic Memory recall, hook blocks) and stripping expanded `<skill>…</skill>` bodies. The agent narrating "your NUM-7693 change" or reading a note titled `num-7910 …` used to define the session's ticket, so sessions where the human gave no id were named after someone else's ticket; they now get `fallbackShape` (`{verb}-{topic}`) as designed. Verified against the session history: three names that were wrong become right, every correct ticket survives.

@@ -16,6 +16,13 @@
  *
  * Only registers inside Warp on macOS, and never inside pi-subagents children.
  * Not related to the npm `rpiv-warp` package (Warp notifications).
+ *
+ * Naming: the tool writes no names itself — the calling agent composes the
+ * `name`. Its parameter description is built from the `autoSessionName`
+ * settings key (shape, fallbackShape, verbs), the same convention
+ * auto-session-name enforces, so the pattern lives in one place. Without that
+ * key the generic description applies. Examples are deliberately absent: a
+ * hardcoded one would contradict a later settings change.
  */
 
 import { execFile } from "node:child_process";
@@ -64,6 +71,49 @@ type LaunchSettings = {
 	defaultThinkingLevel?: ThinkingLevel;
 	modelThinkingLevels?: Record<string, ThinkingLevel>;
 };
+
+/** The naming convention shared with auto-session-name, from its settings key. */
+type NameConvention = {
+	shape?: string;
+	fallbackShape?: string;
+	verbs?: Record<string, string>;
+	nameMaxLength?: number;
+};
+
+/** The convention only exists when at least one template is configured. */
+function nameConvention(pi: ExtensionAPI): NameConvention | undefined {
+	const read = (pi as { getSettings?: () => Record<string, unknown> }).getSettings;
+	const config = read?.call(pi)?.autoSessionName as NameConvention | undefined;
+	return config?.shape || config?.fallbackShape ? config : undefined;
+}
+
+/**
+ * The `name` parameter's description, built from the configured convention so
+ * a settings change re-teaches the agent at the next session start. With no
+ * convention configured, the generic description stands.
+ */
+function nameParameter({ convention }: { convention: NameConvention | undefined }) {
+	if (!convention) {
+		return Type.String({
+			description:
+				"Short, descriptive session display name (e.g. 'NUM-123 refactor auth'). Always choose one yourself.",
+		});
+	}
+	const templates = [convention.shape, convention.fallbackShape].filter((t): t is string => Boolean(t));
+	const parts = [
+		`Session display name assembled from the naming convention: ${templates.join(" with a ticket, or ")} without a ticket.`,
+		"All lowercase, hyphen-separated; fill the slots literally and drop a slot — together with its hyphen — when it has no value.",
+		"{ticket} is the ticket id in lowercase.",
+	];
+	if (templates.some((t) => t.includes("{verb}"))) {
+		const verbs = [...new Set(Object.values(convention.verbs ?? {}))];
+		parts.push(verbs.length ? `{verb} is exactly one of: ${verbs.join(", ")}.` : "{verb} has no allowed values: omit the slot.");
+	}
+	parts.push("{topic} is 2-3 words naming the dominant subject, in the user's own phrasing when there is one.");
+	if (convention.nameMaxLength) parts.push(`Never exceed ${convention.nameMaxLength} characters in total.`);
+	parts.push("Choose the slot values yourself; never copy a template verbatim.");
+	return Type.String({ description: parts.join(" ") });
+}
 
 function isInsideWarpOnMac(): boolean {
 	return process.platform === "darwin" && process.env.TERM_PROGRAM === "WarpTerminal";
@@ -579,9 +629,7 @@ function buildTool(pi: ExtensionAPI, { modelRefs }: { modelRefs: readonly string
 			prompt: Type.String({ description: "Initial prompt sent to the new session." }),
 			model: modelParameter(modelRefs),
 			thinking: Type.Optional(StringEnum(THINKING_LEVELS, { description: "Thinking level. Omit to inherit this session's." })),
-			name: Type.String({
-				description: "Short, descriptive session display name (e.g. 'NUM-123 refactor auth'). Always choose one yourself.",
-			}),
+			name: nameParameter({ convention: nameConvention(pi) }),
 			cwd: Type.Optional(
 				Type.String({ description: "Working directory for the new session. Defaults to the current cwd." }),
 			),

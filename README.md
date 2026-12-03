@@ -51,6 +51,14 @@ parameters. With a short scoped model list (`enabledModels` / `--models`), the
 `model` parameter is an enum of exactly those refs; otherwise it is free text
 with fuzzy "closest available" suggestions on a typo.
 
+The `name` parameter teaches the calling agent the naming convention rather
+than reshaping anything in code: its description is assembled from the
+`autoSessionName` settings key (`shape`, `fallbackShape`, `verbs`,
+`nameMaxLength`) — the same config `auto-session-name` enforces — so the
+pattern lives in one place. Templates are shown as-is, never with a hardcoded
+example, so updating the settings re-teaches every new session without stale
+prompts. Without the key, a generic description applies.
+
 Every launched prompt ends with a "Your launcher" block naming the parent
 session, so a child knows who it answers to. When `pi-intercom` is installed,
 the block also carries the one crossing the human authorises —
