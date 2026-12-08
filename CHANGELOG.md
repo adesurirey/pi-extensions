@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.7.0]
+
+- `warp-unread` — new: `/unread` puts Warp's attention dot back on the current tab, so a half-read answer can be flagged and picked up later. Warp clears that dot when you navigate into a tab and offers no way back (no "mark as unread" action, no tab context-menu API), but a fresh OSC 777 `stop` notification re-creates it. Since an emit aimed at a focused tab is dropped silently while one aimed at an unfocused tab lights the dot (measured on Warp v0.2026.12.02 stable), the command schedules exactly one emit five seconds out: type it, switch away, come back to the dot. Nothing persists — no flag to clear, no state to inspect, and typing `/unread` again re-arms it; a real prompt inside the window cancels the pending emit. Payloads reuse rpiv-warp's builders, so the toast is byte-identical to the session's own `agent_end` notification. Warp shows one toast with the dot and offers no per-notification way to suppress it — `notifications.toast_duration_secs` is global, so silencing it silences every in-app toast — so this ships with the toast rather than flipping a setting behind your back.
+
 ## [1.6.1]
 
 - `warp-session-launcher` — fix a crash at startup: `pi.getSettings()` is an action method and may not be called while extensions load, so reading the naming convention during tool registration aborted the whole extension load and pi refused to start. The base tool registers with the generic `name` description; the convention-based one is built at `session_start` and re-registered, the same override pattern the scoped-models variant already uses.

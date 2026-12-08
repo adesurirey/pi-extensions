@@ -79,6 +79,39 @@ extension tracks the `subagent:async-started` / `subagent:async-complete`
 events and re-emits rpiv-warp's own payload shapes until the last run
 completes. Requires `npm:@juicesharp/rpiv-warp` to be installed.
 
+### warp-unread
+
+Puts Warp's unread dot back on the tab you are in, so a half-read answer can be
+picked up later. That dot is Warp's own notification state: navigating into a
+tab clears it, and Warp ships no "mark as unread" action and no extension API
+for the tab context menu.
+
+`/unread` schedules exactly one `stop` notification, five seconds out — the
+one the session already earned, rebuilt from its last exchange. The delay is
+the whole trick. Measured on Warp v0.2026.12.02 (stable):
+
+- an emit while the tab is **focused** is dropped silently — no toast, no dot;
+- an emit while the tab is **not focused** lights the dot.
+
+Because the command is typed in the very tab being flagged, the emit has to
+land after you have left it. So: type `/unread`, switch away, the dot is there
+when you look back; Warp clears it when you navigate in, and typing `/unread`
+again is all it takes to get it back. Nothing persists — no flag to clear, no
+state to check. Typing a real prompt inside the five-second window cancels the
+pending dot, since you clearly stayed.
+
+Payloads come from rpiv-warp's own builders and OSC transport, so the toast is
+byte-identical to the one the session emits at `agent_end`. Requires
+`npm:@juicesharp/rpiv-warp`.
+
+Warp shows one toast alongside the dot, and nothing in the OSC 777 payload can
+suppress it. The only lever is `notifications.toast_duration_secs` in
+`~/.warp/settings.toml`, which is **global**: set to `0` it silences every
+in-app toast in Warp (verified — the dot still lands, and desktop notifications
+still arrive when Warp is in the background), including the one telling you a
+real agent finished while you were elsewhere. Left at its default here on
+purpose; flip it to `0` if you would rather have dots only.
+
 ### session-name-tool
 
 Lets the agent rename the current session via a `set_session_name` tool,
