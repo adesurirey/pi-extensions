@@ -22,7 +22,8 @@
  *   around the moment it finishes — measured at 291 s, 336 s and 906 s of
  *   sessions lasting 9989 s, 1100 s and 906 s.
  * - `agent_settled` adds {topic} once the transcript says what the work was,
- *   and may replace that provisional name — nothing else.
+ *   and may replace that provisional name — nothing else. It does so once: the
+ *   name is otherwise the human's, and `/rename-session` handles the rest.
  *
  * How it decides the name:
  * - {ticket} comes only from human-authored text. Not from the agent's own
@@ -86,7 +87,7 @@ interface AutoSessionNameConfig {
 	thinking?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 	/** Assistant turns that must exist before the topic call fires, when a provisional name already exists. An unnamed session is named after its first turn. Default 6. */
 	minTurns?: number;
-	/** Model-call attempts before giving up for the session. Default 3. */
+	/** Model-call attempts before giving up. Bounds retries of a failed call, not successful renames: {topic} is added once. Default 3. */
 	maxAttempts?: number;
 	/** Transcript excerpt sent to the model, in characters. Default 6000. */
 	transcriptMaxLength?: number;
@@ -134,6 +135,8 @@ let attemptsUsed = 0;
 let warningShown = false;
 /** The name set before the run started; the topic step may replace this and nothing else. */
 let provisionalName: string | undefined;
+/** The topic is added once. After that the name is the human's — `/rename-session` and /name work, we do not. */
+let refined = false;
 
 function readConfig(pi: ExtensionAPI): AutoSessionNameConfig | undefined {
 	return (pi.getSettings() as Record<string, unknown>)?.autoSessionName as AutoSessionNameConfig | undefined;
@@ -501,6 +504,7 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("agent_settled", async (event, ctx) => {
 		if (event.aborted) return;
+		if (refined) return;
 		if (!ownsName(pi)) return;
 
 		const config = readConfig(pi);
@@ -600,6 +604,7 @@ export default function (pi: ExtensionAPI) {
 
 				pi.setSessionName(name);
 				provisionalName = name;
+				refined = true;
 				notify?.(`auto-session-name: renamed to "${name}"`, "info");
 				// Deferred so it lands after any same-cycle title write.
 				setTimeout(() => {

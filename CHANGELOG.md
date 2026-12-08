@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.9.0]
+
+- `auto-session-name` — add `{topic}` once, not on every settle. The topic was re-fetched at each settle while attempts remained, so a name could change three times in ten minutes (`num-8498` → `-bandwidth-purchase` → `-bandwidth-purchase-races` → `-bandwidth-ticket-rewrite`) and the retry budget was spent on successful renames instead of staying available for a failure. One refinement per session; after that the name is the human's, changed with `/rename-session` or `/name`. `maxAttempts` now bounds only retries of a failed call.
+
 ## [1.8.2]
 
 - `auto-session-name` — never name an already-named session from a later prompt. The early step reused the refinement's ownership test, and refinement reassigns the provisional name, so after one refinement the next prompt renamed the session again: a `/model-pick` invocation, whose template text carries example ids (`NUM-123 NUM-124 NUM-125`), turned `num-8498-bandwidth-ticket-rewrite` into `num-123` at 624 s of a session that never recovered its name (the three refinement attempts were already spent). The early step now fires only when the session has no name, which also covers sessions launched with `--name` by an orchestrator.

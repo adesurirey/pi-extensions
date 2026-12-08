@@ -166,6 +166,9 @@ steps, because the two halves of a name have different timing:
    chat) is named after its first exchange, where the subject is the human's own
    prompt. Both visible in the tab: the early name before `agent_start`, the
    topic once the spinner has stopped.
+   It runs **once**: the name does not move under you as the work evolves, and
+   changing it afterwards is the human's call (`/rename-session`, `/name`).
+   `maxAttempts` therefore bounds only retries of a failed call.
 
 The name shape is never trusted to the model. Code assembles it from slots:
 
@@ -209,7 +212,7 @@ never imposes anyone's conventions:
   "model": "llmgateway/together-ai/glm-5.3-flash", // required to activate
   "thinking": "off",        // reasoning for the topic call; "off" sends an explicit reasoning-off request
   "minTurns": 6,            // assistant turns before the topic call fires *when a provisional name exists*; an unnamed session waits for one
-  "maxAttempts": 3,         // model-call retries across settles
+  "maxAttempts": 3,         // retries of a failed call; a successful rename happens once
   "transcriptMaxLength": 6000,
   "selection": "rule",      // "rule" (deterministic) or "model" (selects from the candidate lists, validated)
   "maxTicketCandidates": 8,
