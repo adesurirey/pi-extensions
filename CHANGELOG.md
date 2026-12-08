@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.8.2]
+
+- `auto-session-name` — never name an already-named session from a later prompt. The early step reused the refinement's ownership test, and refinement reassigns the provisional name, so after one refinement the next prompt renamed the session again: a `/model-pick` invocation, whose template text carries example ids (`NUM-123 NUM-124 NUM-125`), turned `num-8498-bandwidth-ticket-rewrite` into `num-123` at 624 s of a session that never recovered its name (the three refinement attempts were already spent). The early step now fires only when the session has no name, which also covers sessions launched with `--name` by an orchestrator.
+
 ## [1.8.1]
 
 - `auto-session-name` — name a skill session that carries no ticket. The early step required a `{ticket}`, so `/investigate <slack url>` — a skill invocation whose prompt holds no ticket id — started anonymous and stayed that way for the whole run, even though `{verb}` alone says what kind of session it is. Any assembled provisional name is now used: with the verb alone the tab reads `⠴ - investigate - <repo>`, and the settle-time topic turns it into `investigate-<topic>`. A prompt with neither a ticket nor a mapped skill still waits for the topic, as before.

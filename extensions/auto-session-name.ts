@@ -470,7 +470,12 @@ export default function (pi: ExtensionAPI) {
 	// is the one rpiv-warp animates into the tab for the whole run.
 	pi.on("before_agent_start", async (event) => {
 		if (event.messageType !== "user") return;
-		if (!ownsName(pi)) return;
+		// Only an unnamed session is named here. A name that already exists came
+		// from `/name`, a launcher, a skill or this extension's own refinement, and
+		// a later prompt must never replace it: prompt templates and skills carry
+		// example ids (`NUM-123 NUM-124`), so a second prompt once renamed a session
+		// that already held its ticket.
+		if (pi.getSessionName()?.trim()) return;
 		const config = readConfig(pi);
 		if (!config?.model) return;
 
