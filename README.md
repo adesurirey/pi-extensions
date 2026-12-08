@@ -144,7 +144,10 @@ steps, because the two halves of a name have different timing:
 1. **Before the run starts** (`before_agent_start`): `{ticket}` comes from the
    human's own prompt and `{verb}` from the skill that prompt invokes, so the
    slots that need no model are set immediately — `implement NUM-8435` becomes
-   `num-8435-implement` in about 50 ms, with no model call and no waiting.
+   `num-8435-implement` in about 50 ms, and a skill invocation with no ticket
+   still yields its verb (`investigate`, in the session that prompted this).
+   No model call, no waiting; only a prompt with neither a ticket nor a mapped
+   skill leaves the name empty.
    This is also the only moment that lands: @juicesharp/rpiv-warp captures the
    title suffix at `agent_start` and animates it for the whole run, so a name
    set later is neither shown while the run lasts nor restored when it ends. A

@@ -478,8 +478,10 @@ export default function (pi: ExtensionAPI) {
 			text: event.prompt.replace(SKILL_BLOCK_PATTERN, " "),
 			pattern: config.ticketPattern,
 		});
-		if (!ticket) return;
 
+		// A skill invocation with no ticket still says what kind of session this is
+		// (`investigate`, then refined with the topic), which beats an anonymous tab
+		// for the length of the run; a prompt with neither leaves the name empty.
 		const name = assembleName({
 			config,
 			ticket,

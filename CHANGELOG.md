@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.8.1]
+
+- `auto-session-name` — name a skill session that carries no ticket. The early step required a `{ticket}`, so `/investigate <slack url>` — a skill invocation whose prompt holds no ticket id — started anonymous and stayed that way for the whole run, even though `{verb}` alone says what kind of session it is. Any assembled provisional name is now used: with the verb alone the tab reads `⠴ - investigate - <repo>`, and the settle-time topic turns it into `investigate-<topic>`. A prompt with neither a ticket nor a mapped skill still waits for the topic, as before.
+
 ## [1.8.0]
 
 - `auto-session-name` — name the session before the run starts: `{ticket}` from the human's prompt and `{verb}` from the skill it invokes need no model, so `implement NUM-8435` becomes `num-8435-implement` in ~50 ms. This is the only moment that lands in the Warp tab — @juicesharp/rpiv-warp captures the title suffix at `agent_start` and pushes it on the terminal's title stack, so a name set later is neither animated during the run nor restored after it. A skill session is one long run whose agent narrates nothing until its final report, so naming at settle left sessions anonymous for their whole life (measured: renamed at 291 s, 336 s and 906 s into sessions of 9 989 s, 1 100 s and 906 s). The settle-time topic call is unchanged and now adds `{topic}` to that provisional name; it may replace it and nothing else, so a name from `/name`, a skill or anything else still wins. `minTurns` now gates only that refinement: a session with no ticket and no skill has nothing to show until the topic decides, so it is named after its first exchange instead of waiting for six assistant turns.
