@@ -138,13 +138,29 @@ Never registers inside pi-subagents children. The aircall-skills repo's
 
 ### auto-session-name
 
-Names unnamed sessions automatically, so skills don't have to: an early
-"implement NUM-123" says nothing about the session, so instead of naming at
-skill start on the session's own model (an extra tool-call turn of cost,
-latency and attention in every skill), this extension waits until the
-transcript has enough context for a *relevant* name, then asks a cheap
-configurable side model for the topic. Fires on `agent_settled`,
-fire-and-forget — the session pays neither a turn nor latency.
+Names unnamed sessions automatically, so skills don't have to. It runs in two
+steps, because the two halves of a name have different timing:
+
+1. **Before the run starts** (`before_agent_start`): `{ticket}` comes from the
+   human's own prompt and `{verb}` from the skill that prompt invokes, so the
+   slots that need no model are set immediately — `implement NUM-8435` becomes
+   `num-8435-implement` in about 50 ms, with no model call and no waiting.
+   This is also the only moment that lands: @juicesharp/rpiv-warp captures the
+   title suffix at `agent_start` and animates it for the whole run, so a name
+   set later is neither shown while the run lasts nor restored when it ends. A
+   skill session is one long run whose agent narrates nothing until its final
+   report, which is why naming at settle left sessions anonymous for their
+   whole life — measured at 291 s, 336 s and 906 s into sessions lasting
+   9 989 s, 1 100 s and 906 s.
+2. **At the settle** (`agent_settled`, fire-and-forget): a cheap configurable
+   side model adds `{topic}`, the one slot the prompt cannot supply. This step
+   may replace the provisional name and nothing else, and costs the session
+   neither a turn nor latency. `minTurns` applies only when a provisional name
+   exists — with a name already on the tab the topic may wait for the transcript
+   that makes it good, while a session with no ticket and no skill (a plain
+   chat) is named after its first exchange, where the subject is the human's own
+   prompt. Both visible in the tab: the early name before `agent_start`, the
+   topic once the spinner has stopped.
 
 The name shape is never trusted to the model. Code assembles it from slots:
 
@@ -187,7 +203,7 @@ never imposes anyone's conventions:
 "autoSessionName": {
   "model": "llmgateway/together-ai/glm-5.3-flash", // required to activate
   "thinking": "off",        // reasoning for the topic call; "off" sends an explicit reasoning-off request
-  "minTurns": 6,            // assistant turns before naming fires
+  "minTurns": 6,            // assistant turns before the topic call fires *when a provisional name exists*; an unnamed session waits for one
   "maxAttempts": 3,         // model-call retries across settles
   "transcriptMaxLength": 6000,
   "selection": "rule",      // "rule" (deterministic) or "model" (selects from the candidate lists, validated)
@@ -203,11 +219,18 @@ never imposes anyone's conventions:
 
 Guards:
 
-- Only renames **unnamed** sessions; the name is re-checked after the model
-  call, so a manual `/name` mid-flight always wins.
+- Only renames **unnamed** sessions, or replaces the provisional name it set
+  itself; a name from `/name`, a skill or anything else always wins. The name
+  is re-checked after the model call, so a manual rename mid-flight is never
+  overwritten.
 - Bounded retries: model-call failures retry on later settles up to
-  `maxAttempts`, then the session stays unnamed.
+  `maxAttempts`, then the provisional name stays.
 - Never registers inside pi-subagents children.
 
-Warp tab: after renaming it re-asserts pi's title deferred, the same contract
-as `session-name-tool`.
+Warp tab: the tab shows the provisional name for the whole run, because the
+name exists before `agent_start` (see step 1). The topic added at settle is
+written by pi while rpiv-warp's spinner is already stopped, so it shows up too.
+A rename from anywhere else (the `/rename-session` skill, `set_session_name`)
+still only lands on the next run — rpiv-warp re-reads the session name only
+when it starts its spinner, a gap being fixed upstream; `session-name-tool`
+keeps its `agent_end` re-assert for that case.

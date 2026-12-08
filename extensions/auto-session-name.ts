@@ -10,6 +10,20 @@
  * side model for the topic and assembles the name deterministically. Skills
  * stay out of the naming business entirely.
  *
+ * Two steps, because the two halves have different timing:
+ * - `before_agent_start` names the session deterministically the moment the
+ *   human's prompt names a ticket — {ticket} and {verb} are in that prompt, so
+ *   no model is needed. It runs *before* `agent_start`, which is when
+ *   @juicesharp/rpiv-warp captures the suffix it animates into the tab title
+ *   and pushes onto the terminal's title stack: a name set later is neither
+ *   shown while the run lasts nor restored when it ends. Without this step a
+ *   skill session (one long low-level run, the agent narrating nothing until
+ *   its final report) stays anonymous for its whole duration and is named
+ *   around the moment it finishes — measured at 291 s, 336 s and 906 s of
+ *   sessions lasting 9989 s, 1100 s and 906 s.
+ * - `agent_settled` adds {topic} once the transcript says what the work was,
+ *   and may replace that provisional name — nothing else.
+ *
  * How it decides the name:
  * - {ticket} comes only from human-authored text. Not from the agent's own
  *   narration or tool calls (an agent that reads a memory note or a git log
@@ -34,9 +48,10 @@
  *   pattern and verb map in your local settings.
  *
  * Guards:
- * - Only fires when the session is unnamed. A name set by `/name` or anything
- *   else always wins; the name is re-checked after the model call, so a
- *   manual rename mid-flight is never overwritten.
+ * - Only fires when the session is unnamed or still holds the provisional name
+ *   this extension set. A name from `/name`, a skill or anything else always
+ *   wins; the name is re-checked after the model call, so a rename mid-flight
+ *   is never overwritten.
  * - Never registers inside pi-subagents children, matching session-name-tool.
  * - Bounded retries: if the model call fails, it retries on later settles up
  *   to `maxAttempts`, then gives up for the session.
@@ -69,7 +84,7 @@ interface AutoSessionNameConfig {
 	model?: string;
 	/** Provider-neutral thinking level for the topic call. Default "off" — omitted at the API level, which the OpenAI-compatible adapters turn into an explicit reasoning-off request. */
 	thinking?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
-	/** Assistant turns that must exist before naming fires. Default 6. */
+	/** Assistant turns that must exist before the topic call fires, when a provisional name already exists. An unnamed session is named after its first turn. Default 6. */
 	minTurns?: number;
 	/** Model-call attempts before giving up for the session. Default 3. */
 	maxAttempts?: number;
@@ -117,6 +132,18 @@ const SKILL_BLOCK_PATTERN = /<skill\b[^>]*>[\s\S]*?<\/skill>/g;
 
 let attemptsUsed = 0;
 let warningShown = false;
+/** The name set before the run started; the topic step may replace this and nothing else. */
+let provisionalName: string | undefined;
+
+function readConfig(pi: ExtensionAPI): AutoSessionNameConfig | undefined {
+	return (pi.getSettings() as Record<string, unknown>)?.autoSessionName as AutoSessionNameConfig | undefined;
+}
+
+/** Ours to name while the session is unnamed, or while it still holds the provisional name we set. */
+function ownsName(pi: ExtensionAPI): boolean {
+	const current = pi.getSessionName()?.trim();
+	return !current || current === provisionalName;
+}
 
 function extractTextParts(content: unknown): string[] {
 	if (typeof content === "string") return [content];
@@ -438,12 +465,38 @@ export default function (pi: ExtensionAPI) {
 		return;
 	}
 
+	// The ticket and the skill are in the human's prompt, so the slots that do
+	// not need a model are available before the run starts — and a name set here
+	// is the one rpiv-warp animates into the tab for the whole run.
+	pi.on("before_agent_start", async (event) => {
+		if (event.messageType !== "user") return;
+		if (!ownsName(pi)) return;
+		const config = readConfig(pi);
+		if (!config?.model) return;
+
+		const ticket = detectTicket({
+			text: event.prompt.replace(SKILL_BLOCK_PATTERN, " "),
+			pattern: config.ticketPattern,
+		});
+		if (!ticket) return;
+
+		const name = assembleName({
+			config,
+			ticket,
+			topic: "",
+			verb: detectVerb({ transcript: event.prompt, verbs: config.verbs ?? DEFAULTS.verbs }),
+		});
+		if (!name) return;
+
+		provisionalName = name;
+		pi.setSessionName(name);
+	});
+
 	pi.on("agent_settled", async (event, ctx) => {
 		if (event.aborted) return;
-		if (pi.getSessionName()?.trim()) return;
+		if (!ownsName(pi)) return;
 
-		const settings = pi.getSettings() as Record<string, unknown>;
-		const config = settings?.autoSessionName as AutoSessionNameConfig | undefined;
+		const config = readConfig(pi);
 		if (!config || !config.model) {
 			if (!warningShown) {
 				warningShown = true;
@@ -453,7 +506,12 @@ export default function (pi: ExtensionAPI) {
 		}
 
 		const transcript = buildTranscript({ ctx, maxLength: config.transcriptMaxLength ?? DEFAULTS.transcriptMaxLength });
-		if (transcript.assistantTurns < (config.minTurns ?? DEFAULTS.minTurns)) return;
+		// A provisional name already tells the human which session this is, so the
+		// topic may wait for the transcript that makes it good. An unnamed session
+		// shows nothing until we decide, and its subject is the human's own prompt,
+		// so its first turn is enough.
+		const minTurns = provisionalName ? (config.minTurns ?? DEFAULTS.minTurns) : 1;
+		if (transcript.assistantTurns < minTurns) return;
 		if (attemptsUsed >= (config.maxAttempts ?? DEFAULTS.maxAttempts)) return;
 
 		const model = resolveConfiguredModel(ctx, config);
@@ -516,7 +574,7 @@ export default function (pi: ExtensionAPI) {
 					.map((c) => c.text)
 					.join("\n");
 
-				if (pi.getSessionName()?.trim()) return;
+				if (!ownsName(pi)) return;
 				const selection = selectionMode ? parseSelection(rawTopic) : { topic: rawTopic };
 				const topic = normalizeTopic({
 					raw: selection.topic ?? "",
@@ -531,9 +589,10 @@ export default function (pi: ExtensionAPI) {
 					topic,
 					verb: selectionMode ? resolveVerb({ raw: selection.verb, verbs, fallback: ruleVerb }) : ruleVerb,
 				});
-				if (!name) return;
+				if (!name || name === pi.getSessionName()?.trim()) return;
 
 				pi.setSessionName(name);
+				provisionalName = name;
 				notify?.(`auto-session-name: renamed to "${name}"`, "info");
 				// Deferred so it lands after any same-cycle title write.
 				setTimeout(() => {
