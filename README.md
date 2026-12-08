@@ -189,18 +189,6 @@ Both detections read the **full transcript**, never the truncated excerpt the
 model sees (that is why a skill invoked at session start still reaches the
 name): the ticket within the human's messages, the verb across all of them.
 
-Who picks ticket and verb is `selection`:
-
-- `"rule"` (default) — the first candidate wins. Deterministic, no model
-  judgement, immune to hallucination.
-- `"model"` — the same side-model call is also handed two closed candidate
-  lists (the ids the human typed, each with its context; the skills invoked in
-  order) and chooses from them, so it can tell the session's ticket from one
-  mentioned as prior art, and can answer `NONE`. Code validates every choice
-  against those lists: an id that was not a candidate, or a verb outside the
-  `verbs` table, is rejected and the rule result stands. The model selects, it
-  never invents.
-
 Config lives in the `autoSessionName` settings key (global and project
 settings merge, like any pi setting). Defaults are deliberately generic and
 the extension is **inert until `model` is configured** — installing this repo
@@ -214,8 +202,6 @@ never imposes anyone's conventions:
   "minTurns": 6,            // assistant turns before the topic call fires *when a provisional name exists*; an unnamed session waits for one
   "maxAttempts": 3,         // retries of a failed call; a successful rename happens once
   "transcriptMaxLength": 6000,
-  "selection": "rule",      // "rule" (deterministic) or "model" (selects from the candidate lists, validated)
-  "maxTicketCandidates": 8,
   "shape": "{ticket}-{topic}-{verb}",       // used when a ticket matches
   "fallbackShape": "{topic}-{verb}",        // used when no ticket matches
   "ticketPattern": "\\bnum-\\d+\\b",        // lowercase into {ticket}

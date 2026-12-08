@@ -1,29 +1,20 @@
 /**
- * auto-session-name: names unnamed sessions automatically, without spending a
- * main-model turn.
+ * auto-session-name: names sessions automatically, without spending a main-model
+ * turn.
  *
- * Why: skills used to instruct the agent to rename the session mid-task — an
- * extra tool call on the session's own model, paid in cost, latency and
- * attention, duplicated across every skill. This extension does the same job
- * from the harness side: after the session has enough transcript for a
- * *relevant* name (an early "implement NUM-123" says nothing), it asks a cheap
- * side model for the topic and assembles the name deterministically. Skills
- * stay out of the naming business entirely.
- *
- * Two steps, because the two halves have different timing:
- * - `before_agent_start` names the session deterministically the moment the
- *   human's prompt names a ticket — {ticket} and {verb} are in that prompt, so
- *   no model is needed. It runs *before* `agent_start`, which is when
- *   @juicesharp/rpiv-warp captures the suffix it animates into the tab title
- *   and pushes onto the terminal's title stack: a name set later is neither
- *   shown while the run lasts nor restored when it ends. Without this step a
- *   skill session (one long low-level run, the agent narrating nothing until
- *   its final report) stays anonymous for its whole duration and is named
- *   around the moment it finishes — measured at 291 s, 336 s and 906 s of
- *   sessions lasting 9989 s, 1100 s and 906 s.
- * - `agent_settled` adds {topic} once the transcript says what the work was,
- *   and may replace that provisional name — nothing else. It does so once: the
- *   name is otherwise the human's, and `/rename-session` handles the rest.
+ * Two triggers, because the two halves of a name have different timing:
+ * - `before_agent_start`: an unnamed session is named from the human's prompt —
+ *   {ticket} by regex, {verb} from the skill that prompt invokes — with no
+ *   model call. It runs before `agent_start`, which is when
+ *   @juicesharp/rpiv-warp captures the suffix it animates into the tab title and
+ *   pushes on the terminal's title stack: a name set later is neither shown
+ *   while the run lasts nor restored when it ends. A skill session is one long
+ *   run whose agent narrates nothing until its final report, so naming at settle
+ *   left sessions anonymous for their whole life — measured at 291 s, 336 s and
+ *   906 s into sessions lasting 9989 s, 1100 s and 906 s.
+ * - `agent_settled`: {topic}, the one slot a prompt cannot supply, from a cheap
+ *   side model — once, after `minTurns` assistant turns, which is the transcript
+ *   that makes the topic worth having.
  *
  * How it decides the name:
  * - {ticket} comes only from human-authored text. Not from the agent's own
@@ -37,11 +28,6 @@
  *   reshaped by a validator (lowercase ASCII, hyphen-separated, whole-word
  *   truncation, ticket ids stripped), so a bad response degrades the topic,
  *   never the shape.
- * - Who picks the ticket and the verb is `selection`. "rule" (default) takes
- *   the first candidate deterministically. "model" passes the regex-built
- *   candidate lists to the side model, which chooses — but code validates the
- *   choice against those lists, so an invented id or an unknown verb is
- *   rejected and the rule result stands. The model selects, it never invents.
  * - Config comes from the `autoSessionName` settings key (global and project
  *   settings merge via pi.getSettings()). Defaults are deliberately generic —
  *   the extension is inert until a `model` is configured, so installing this
@@ -49,21 +35,18 @@
  *   pattern and verb map in your local settings.
  *
  * Guards:
- * - Only fires when the session is unnamed or still holds the provisional name
- *   this extension set. A name from `/name`, a skill or anything else always
- *   wins; the name is re-checked after the model call, so a rename mid-flight
- *   is never overwritten.
+ * - `before_agent_start` fires only when the session has no name: a name from
+ *   `/name`, from a launcher's `--name` or from a skill is never replaced by a
+ *   later prompt — prompt templates and skill bodies carry example ids, and one
+ *   such prompt renamed a session that already held its ticket.
+ * - `agent_settled` replaces only the provisional name this extension set, and
+ *   re-checks it after the model call, so a rename mid-flight always wins.
+ * - {topic} is added once; `maxAttempts` bounds retries of a failed call, not
+ *   successful renames.
  * - Never registers inside pi-subagents children, matching session-name-tool.
- * - Bounded retries: if the model call fails, it retries on later settles up
- *   to `maxAttempts`, then gives up for the session.
- *
- * Warp tab sync: mirrors session-name-tool's contract — after renaming,
- * re-assert pi's title deferred, so it lands after any same-cycle title write
- * by @juicesharp/rpiv-warp.
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { basename } from "node:path";
 
 type ContentBlock = {
 	type?: string;
@@ -91,10 +74,6 @@ interface AutoSessionNameConfig {
 	maxAttempts?: number;
 	/** Transcript excerpt sent to the model, in characters. Default 6000. */
 	transcriptMaxLength?: number;
-	/** Ticket candidates offered to the model in "model" mode. Default 8. */
-	maxTicketCandidates?: number;
-	/** Who picks {ticket} and {verb}: "rule" (deterministic first candidate) or "model" (side model selects from the candidate lists, validated in code). Default "rule". */
-	selection?: "rule" | "model";
 	/** Name template when a ticket is found. Default "{topic}". */
 	shape?: string;
 	/** Name template when no ticket matches. Default "{topic}". */
@@ -112,9 +91,7 @@ interface AutoSessionNameConfig {
 const DEFAULTS = {
 	minTurns: 6,
 	maxAttempts: 3,
-	selection: "rule" as "rule" | "model",
 	transcriptMaxLength: 6000,
-	maxTicketCandidates: 8,
 	shape: "{topic}",
 	fallbackShape: "{topic}",
 	topicMaxLength: 25,
@@ -226,26 +203,6 @@ function detectTicket({ text, pattern }: { text: string; pattern: string | undef
 	return ticketMatches({ text, pattern })[0]?.id;
 }
 
-/** Distinct tickets the human named, in order, each with the words around its first mention. */
-function ticketCandidates({
-	userText,
-	pattern,
-	limit,
-}: {
-	userText: string;
-	pattern: string | undefined;
-	limit: number;
-}): { id: string; context: string }[] {
-	const seen = new Map<string, string>();
-	for (const { id, index } of ticketMatches({ text: userText, pattern })) {
-		if (seen.has(id)) continue;
-		if (seen.size >= limit) break;
-		const context = userText.slice(Math.max(0, index - 80), index + 80).replace(/\s+/g, " ").trim();
-		seen.set(id, context);
-	}
-	return [...seen].map(([id, context]) => ({ id, context }));
-}
-
 /** Every skill the transcript invokes or loads, in the order it first appears. */
 function skillMentions(fullText: string): { index: number; skill: string }[] {
 	const mentions: { index: number; skill: string }[] = [];
@@ -253,12 +210,6 @@ function skillMentions(fullText: string): { index: number; skill: string }[] {
 		for (const match of fullText.matchAll(pattern)) mentions.push({ index: match.index ?? 0, skill: match[1].toLowerCase() });
 	}
 	return mentions.sort((a, b) => a.index - b.index);
-}
-
-/** Skills the session invoked or loaded, deduplicated and in order. */
-function skillCandidates({ fullText, limit }: { fullText: string; limit: number }): string[] {
-	const ordered = skillMentions(fullText).map(({ skill }) => skill);
-	return [...new Set(ordered)].slice(0, limit);
 }
 
 /** The session-defining skill: the first one, in invocation order, that maps to a verb. */
@@ -269,58 +220,6 @@ function detectVerb({ transcript, verbs }: { transcript: string; verbs: Record<s
 		if (verb) return verb;
 	}
 	return undefined;
-}
-
-/** The model may only confirm a candidate: an id it was not given, or a verb outside the table, is rejected. */
-function resolveTicket({
-	raw,
-	candidates,
-	fallback,
-}: {
-	raw: string | undefined;
-	candidates: { id: string }[];
-	fallback: string | undefined;
-}): string | undefined {
-	if (!raw) return fallback;
-	const value = raw.toLowerCase().trim();
-	if (value === "none" || value === "n/a" || value === "-") return undefined;
-	return candidates.find((candidate) => value === candidate.id || value.includes(candidate.id))?.id ?? fallback;
-}
-
-function resolveVerb({
-	raw,
-	verbs,
-	fallback,
-}: {
-	raw: string | undefined;
-	verbs: Record<string, string>;
-	fallback: string | undefined;
-}): string | undefined {
-	if (!raw) return fallback;
-	const value = raw.toLowerCase().replace(/[^\p{Letter}\p{Number}-]+/gu, "-").replace(/^-+|-+$/g, "");
-	const slugs = new Map(Object.entries(verbs).map(([skill, verb]) => [skill.toLowerCase(), verb.toLowerCase()]));
-	if (slugs.has(value)) return slugs.get(value);
-	const allowed = new Set(Object.values(verbs).map((verb) => verb.toLowerCase()));
-	return allowed.has(value) ? value : fallback;
-}
-
-function parseSelection(raw: string): { ticket?: string; verb?: string; topic?: string } {
-	// Models decorate labels (`**TICKET:**`, `` `VERB`: ``), so normalise the
-	// emphasis out before looking for the labels.
-	const lines = raw.split("\n").map((line) => line.replace(/[`*_]/g, "").trim());
-	const value = (label: string) => {
-		const line = lines.find((candidate) => new RegExp(`^${label}\\s*[:=]`, "i").test(candidate));
-		return (
-			line
-				?.replace(new RegExp(`^${label}\\s*[:=]\\s*`, "i"), "")
-				.replace(/[`*_]/g, "")
-				.trim() || undefined
-		);
-	};
-	// Without a TOPIC label the reply is still usable if it carries a bare topic
-	// line: take the first line that is not one of the labels.
-	const residual = lines.find((line) => line && !/^(ticket|verb|topic)\s*[:=]/i.test(line));
-	return { ticket: value("ticket"), verb: value("verb"), topic: value("topic") ?? residual };
 }
 
 function normalizeTopic({
@@ -389,49 +288,6 @@ const TOPIC_PROMPT = [
 	"{{TRANSCRIPT}}",
 	"</transcript>",
 ].join("\n");
-
-const SELECT_PROMPT = [
-	"You name a coding-agent session. From the transcript excerpt and the candidate lists, reply with exactly these three lines and nothing else:",
-	"TICKET: <one id from the ticket candidates, or NONE>",
-	"VERB: <one verb from the allowed list, or NONE>",
-	"TOPIC: <2-3 lowercase ascii words, hyphen-separated>",
-	"",
-	"TICKET: the ticket this session is about, as the human named it. Choose ONLY from the ticket candidates and never invent an id.",
-	"The candidates are ids the human typed; the agent's own guesses, the tickets it read, and the notes it recalled are not candidates and must never supply the ticket.",
-	"A ticket mentioned as prior art or context is not the session's ticket. If the human never named the ticket the work is about, reply TICKET: NONE.",
-	"VERB: the session-defining action, chosen ONLY from the allowed list. If none applies, reply VERB: NONE.",
-	"TOPIC: the dominant subject or accomplishment of the whole session, not the latest message. Use the human's own phrasing when they gave one; otherwise compress what the work was about. No verbs, no punctuation, no ticket IDs.",
-	"",
-	"Allowed verbs: {{VERBS}}",
-	"",
-	"Ticket candidates (id — context):",
-	"{{TICKETS}}",
-	"",
-	"Skills invoked, in order (reference only, for VERB): {{SKILLS}}",
-	"",
-	"<transcript>",
-	"{{TRANSCRIPT}}",
-	"</transcript>",
-].join("\n");
-
-function buildSelectPrompt({
-	config,
-	tickets,
-	skills,
-	excerpt,
-}: {
-	config: AutoSessionNameConfig;
-	tickets: { id: string; context: string }[];
-	skills: string[];
-	excerpt: string;
-}): string {
-	const verbs = Object.entries(config.verbs ?? DEFAULTS.verbs).map(([skill, verb]) => `${verb} (skill: ${skill})`);
-	const ticketLines = tickets.length ? tickets.map((ticket) => `- ${ticket.id} — "${ticket.context}"`).join("\n") : "- (none: the human named no ticket)";
-	return SELECT_PROMPT.replace("{{VERBS}}", verbs.join(", ") || "(none configured)")
-		.replace("{{TICKETS}}", ticketLines)
-		.replace("{{SKILLS}}", skills.join(", ") || "(none detected)")
-		.replace("{{TRANSCRIPT}}", excerpt);
-}
 
 function resolveConfiguredModel(ctx: ExtensionContext, config: AutoSessionNameConfig) {
 	const warn = (message: string) => {
@@ -529,27 +385,10 @@ export default function (pi: ExtensionAPI) {
 		if (!model) return;
 		attemptsUsed += 1;
 
-		// The rule result is also the fallback: whatever the model answers, a
-		// value the candidates do not contain cannot reach the name.
 		const verbs = config.verbs ?? DEFAULTS.verbs;
-		const ruleTicket = detectTicket({ text: transcript.userText, pattern: config.ticketPattern });
-		const ruleVerb = detectVerb({ transcript: transcript.fullText, verbs });
-		const selectionMode = (config.selection ?? DEFAULTS.selection) === "model";
-		const tickets = selectionMode
-			? ticketCandidates({
-					userText: transcript.userText,
-					pattern: config.ticketPattern,
-					limit: config.maxTicketCandidates ?? DEFAULTS.maxTicketCandidates,
-				})
-			: [];
-		const prompt = selectionMode
-			? buildSelectPrompt({
-					config,
-					tickets,
-					skills: skillCandidates({ fullText: transcript.fullText, limit: 8 }),
-					excerpt: transcript.excerpt,
-				})
-			: TOPIC_PROMPT.replace("{{TRANSCRIPT}}", transcript.excerpt);
+		const ticket = detectTicket({ text: transcript.userText, pattern: config.ticketPattern });
+		const verb = detectVerb({ transcript: transcript.fullText, verbs });
+		const prompt = TOPIC_PROMPT.replace("{{TRANSCRIPT}}", transcript.excerpt);
 
 		// Fire and forget: the rename lands while idle, costing the session
 		// neither a turn nor latency. The name is re-checked after the model
@@ -561,7 +400,6 @@ export default function (pi: ExtensionAPI) {
 		// up front, keep every post-await access guarded, and refund the attempt
 		// on staleness so the next settled retry is free.
 		const hasUI = ctx.hasUI;
-		const project = basename(ctx.cwd);
 		const notify = hasUI ? ctx.ui.notify.bind(ctx.ui) : undefined;
 		const run = (async () => {
 			try {
@@ -586,35 +424,22 @@ export default function (pi: ExtensionAPI) {
 					.join("\n");
 
 				if (!ownsName(pi)) return;
-				const selection = selectionMode ? parseSelection(rawTopic) : { topic: rawTopic };
 				const topic = normalizeTopic({
-					raw: selection.topic ?? "",
+					raw: rawTopic,
 					topicMaxLength: config.topicMaxLength ?? DEFAULTS.topicMaxLength,
 					ticketPattern: config.ticketPattern,
 				});
 				if (!topic) return;
 
-				const name = assembleName({
-					config,
-					ticket: selectionMode ? resolveTicket({ raw: selection.ticket, candidates: tickets, fallback: ruleTicket }) : ruleTicket,
-					topic,
-					verb: selectionMode ? resolveVerb({ raw: selection.verb, verbs, fallback: ruleVerb }) : ruleVerb,
-				});
+				const name = assembleName({ config, ticket, topic, verb });
 				if (!name || name === pi.getSessionName()?.trim()) return;
 
+				// This runs at the settle, after rpiv-warp has stopped its spinner and
+				// popped the title, so pi's own title write on the rename is the last one.
 				pi.setSessionName(name);
 				provisionalName = name;
 				refined = true;
 				notify?.(`auto-session-name: renamed to "${name}"`, "info");
-				// Deferred so it lands after any same-cycle title write.
-				setTimeout(() => {
-					try {
-						const sessionName = pi.getSessionName()?.trim();
-						ctx?.ui?.setTitle?.(sessionName ? `π - ${sessionName} - ${project}` : `π - ${project}`);
-					} catch {
-						// Stale ctx: pi core's own session_info_changed write stands.
-					}
-				}, 0);
 			} catch (err) {
 				// Staleness is not a model failure: refund the attempt so the next
 				// agent_settled retries for free. Other failures stay bounded by

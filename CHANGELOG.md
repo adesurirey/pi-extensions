@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.9.1]
+
+- `auto-session-name` — remove the unused `selection: "model"` path: the candidate lists, the select prompt, its parser and validators, and the `selection` and `maxTicketCandidates` settings that only it read. Ticket and verb always come from the deterministic first match, which is what every profile was running. Also drops the deferred `ui.setTitle` after a rename, dead now that the topic lands at the settle, after rpiv-warp has stopped its spinner: pi's own title write on the rename is the last one. 627 → 452 lines, same behaviour.
+
 ## [1.9.0]
 
 - `auto-session-name` — add `{topic}` once, not on every settle. The topic was re-fetched at each settle while attempts remained, so a name could change three times in ten minutes (`num-8498` → `-bandwidth-purchase` → `-bandwidth-purchase-races` → `-bandwidth-ticket-rewrite`) and the retry budget was spent on successful renames instead of staying available for a failure. One refinement per session; after that the name is the human's, changed with `/rename-session` or `/name`. `maxAttempts` now bounds only retries of a failed call.

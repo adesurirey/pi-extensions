@@ -1,6 +1,6 @@
 {
   "name": "@adesurirey/pi-extensions",
-  "version": "1.9.0",
+  "version": "1.9.1",
   "description": "Personal pi extensions: theme-sync, warp-session-launcher, warp-subagent-status, warp-unread, session-name-tool, auto-session-name",
   "private": true,
   "dependencies": {
