@@ -50,14 +50,24 @@ const MAX_MODEL_ENUM = 24;
 const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 
+/**
+ * Who the launched session answers to. `user` keeps the human as first
+ * responder; `launcher` hands that role to the calling session, for a child
+ * launched as a worker whose questions the launcher has the context to answer.
+ */
+const ESCALATION_MODES = ["user", "launcher"] as const;
+type Escalation = (typeof ESCALATION_MODES)[number];
+const DEFAULT_ESCALATION: Escalation = "user";
+
 /** Where a launch parameter came from, shown next to it in the preview. */
-type Origin = "agent" | "caller" | "settings" | "scoped" | "none";
+type Origin = "agent" | "caller" | "settings" | "scoped" | "default" | "none";
 
 const ORIGIN_LABELS: Record<Origin, string> = {
 	agent: "",
 	caller: "  ← this session",
 	settings: "  ← pi settings",
 	scoped: "  ← scoped model pin",
+	default: "  ← default",
 	none: "",
 };
 
@@ -274,6 +284,8 @@ type Launch = {
 	modelOrigin: Origin;
 	thinking?: ThinkingLevel;
 	thinkingOrigin: Origin;
+	escalation: Escalation;
+	escalationOrigin: Origin;
 	notes: string[];
 };
 
@@ -289,7 +301,7 @@ function resolveLaunch({
 }: {
 	ctx: ExtensionContext;
 	settings: LaunchSettings;
-	requested: { model?: string; thinking?: ThinkingLevel };
+	requested: { model?: string; thinking?: ThinkingLevel; escalation?: Escalation };
 }): Launch {
 	const notes: string[] = [];
 	let model: Model<Api> | undefined;
@@ -313,7 +325,16 @@ function resolveLaunch({
 		requested: requested.thinking,
 		notes,
 	});
-	return { model, modelOrigin, thinking, thinkingOrigin, notes };
+	const escalationOrigin: Origin = requested.escalation ? "agent" : "default";
+	return {
+		model,
+		modelOrigin,
+		thinking,
+		thinkingOrigin,
+		escalation: requested.escalation ?? DEFAULT_ESCALATION,
+		escalationOrigin,
+		notes,
+	};
 }
 
 async function resolveCwd({ ctx, cwd }: { ctx: ExtensionContext; cwd?: string }): Promise<string> {
@@ -365,15 +386,46 @@ function buildPiCommand({
 }
 
 /**
- * Appended to every launched prompt: who launched the child, and the only
- * crossing the human authorises. pi-intercom is optional, so the block
- * degrades to naming the launcher instead of promising a tool that is absent.
+ * Appended to every launched prompt: who launched the child, and the one
+ * crossing its escalation mode allows. `user` mode keeps the human as first
+ * responder; `launcher` mode hands that role to the calling session, so a
+ * supervised worker asks the party that holds the context rather than queueing
+ * a question in a tab nobody is watching. pi-intercom is optional, so the
+ * block degrades to naming the launcher instead of promising a tool that is
+ * absent.
  */
-function launcherHandoff({ ctx, intercom }: { ctx: ExtensionContext; intercom: boolean }): string {
+function launcherHandoff({
+	ctx,
+	intercom,
+	escalation,
+}: {
+	ctx: ExtensionContext;
+	intercom: boolean;
+	escalation: Escalation;
+}): string {
 	const parentId = ctx.sessionManager.getSessionId();
 	const parentName = ctx.sessionManager.getSessionName() ?? "your launcher";
 	if (!intercom) {
-		return `## Your launcher\nLaunched by Pi session "${parentName}" (id ${parentId}). Arnaud relays anything it needs to know.`;
+		return escalation === "launcher"
+			? [
+					"## Your launcher",
+					`Launched by Pi session "${parentName}" (id ${parentId}), which supervises this work and answers your questions.`,
+					"There is no intercom link here, so report blockers in this tab: Arnaud relays them to it and back.",
+				].join("\n")
+			: `## Your launcher\nLaunched by Pi session "${parentName}" (id ${parentId}). Arnaud relays anything it needs to know.`;
+	}
+	if (escalation === "launcher") {
+		return [
+			"## Your launcher",
+			`You were launched by Pi session "${parentName}" (id ${parentId}), which supervises this work: it is your`,
+			"first responder, not Arnaud, who is not reading this tab. It holds the context and escalates to Arnaud itself.",
+			"When you are blocked, or a decision is not yours to make, ask it:",
+			`  intercom({ action: "ask", to: "${parentId}", message: "<the question>" })`,
+			"ask wakes the launcher and blocks you until it replies, and the reply arrives here, in this tab. If the ask is",
+			"refused or times out the question is still open: queue it, carry on with what you can, and mention it here:",
+			`  intercom({ action: "send", to: "${parentId}", message: "<the question>" })`,
+			"One question at a time, only at real decision points. Never contact Arnaud or another session directly.",
+		].join("\n");
 	}
 	return [
 		"## Your launcher",
@@ -420,6 +472,8 @@ const modelLabel = (launch: Launch): string =>
 const thinkingLabel = (launch: Launch): string =>
 	launch.thinking ? `${launch.thinking}${ORIGIN_LABELS[launch.thinkingOrigin]}` : "(pi default)";
 
+const escalationLabel = (launch: Launch): string => `${launch.escalation}${ORIGIN_LABELS[launch.escalationOrigin]}`;
+
 function describeLaunch({
 	launch,
 	name,
@@ -436,11 +490,12 @@ function describeLaunch({
 			? `${prompt.slice(0, PROMPT_PREVIEW_CHARS)}… (${prompt.length} chars total)`
 			: prompt;
 	return [
-		`Name:     ${name}`,
-		`Model:    ${modelLabel(launch)}`,
-		`Thinking: ${thinkingLabel(launch)}`,
-		`Cwd:      ${cwd}`,
-		...launch.notes.map((note) => `Note:     ${note}`),
+		`Name:       ${name}`,
+		`Model:      ${modelLabel(launch)}`,
+		`Thinking:   ${thinkingLabel(launch)}`,
+		`Escalation: ${escalationLabel(launch)}`,
+		`Cwd:        ${cwd}`,
+		...launch.notes.map((note) => `Note:       ${note}`),
 		"",
 		preview,
 	].join("\n");
@@ -480,6 +535,7 @@ function attemptedFor({ launch, name, cwd }: { launch: Launch; name: string; cwd
 	return {
 		model: launch.model ? modelRef(launch.model) : undefined,
 		thinking: launch.thinking,
+		escalation: launch.escalation,
 		name,
 		cwd,
 	};
@@ -514,7 +570,7 @@ function declinedWithNoteResult({
 					"Note from the user:",
 					note,
 					"",
-					`Attempted: model ${attempted.model ?? "(pi default)"} · thinking ${attempted.thinking ?? "(pi default)"} · name ${attempted.name} · cwd ${attempted.cwd}`,
+					`Attempted: model ${attempted.model ?? "(pi default)"} · thinking ${attempted.thinking ?? "(pi default)"} · escalation ${attempted.escalation} · name ${attempted.name} · cwd ${attempted.cwd}`,
 					"Apply the note and call warp_launch_session once more with the corrected parameters. Do not ask the user to confirm the same plan again.",
 				].join("\n"),
 			},
@@ -557,13 +613,15 @@ async function launchSession({
 				type: "text" as const,
 				text: [
 					`Launched a new Pi session in a Warp tab (session id ${sessionId}).`,
-					`Name: ${name} · model: ${modelLabel(launch)} · thinking: ${thinkingLabel(launch)} · cwd: ${cwd}`,
+					`Name: ${name} · model: ${modelLabel(launch)} · thinking: ${thinkingLabel(launch)} · escalation: ${launch.escalation} · cwd: ${cwd}`,
 					...launch.notes,
 					`Resume later from that cwd with: pi --session ${sessionId}`,
 					...(intercom
 						? [
 								`It can reach you, and you can reach it, over pi-intercom: intercom({ action: "send", to: "${sessionId}", message: "..." }).`,
-								"Send to it only when the user asks you to; it was told never to message you on its own.",
+								launch.escalation === "launcher"
+									? "It was told to ask you, blocking, whenever it is blocked: answer with intercom({ action: \"reply\", message: \"...\" }) — intercom({ action: \"pending\" }) first when several launched sessions wait — and escalate to the user yourself."
+									: "Send to it only when the user asks you to; it was told never to message you on its own.",
 							]
 						: []),
 					"",
@@ -579,11 +637,13 @@ async function launchSession({
 			name,
 			model,
 			thinking: launch.thinking,
+			escalation: launch.escalation,
 			cwd,
 			command,
 			sessionFileGlob,
 			modelOrigin: launch.modelOrigin,
 			thinkingOrigin: launch.thinkingOrigin,
+			escalationOrigin: launch.escalationOrigin,
 			notes: launch.notes,
 		},
 	};
@@ -611,9 +671,10 @@ function buildTool(pi: ExtensionAPI, { modelRefs, convention }: { modelRefs: rea
 		description:
 			"Open a NEW, independent, interactive Pi session in a new Warp terminal tab, started with the given prompt. " +
 			"The user works with that session directly; its output is NOT returned to you. " +
-			"The user approves every launch, and the dialog shows the model and thinking level the new session will really " +
-			"run with, resolved and inherited from this session when you omit them. " +
+			"The user approves every launch, and the dialog shows the model, thinking level and escalation the new session " +
+			"will really run with, resolved and inherited from this session when you omit them. " +
 			"If the user declines with a note, that note is the correction: apply it and retry once. " +
+			"Pass escalation \"launcher\" only when you supervise the session and will answer its questions. " +
 			"Use it only when the user asks to start/launch/spin off a separate Pi session or tab. " +
 			"For delegating work whose result you need, use subagents instead.",
 		promptSnippet: "Open a new interactive Pi session in a new Warp tab (user-facing, fire-and-forget)",
@@ -621,6 +682,7 @@ function buildTool(pi: ExtensionAPI, { modelRefs, convention }: { modelRefs: rea
 			"warp_launch_session: omit model and thinking to inherit this session's model and thinking level; pass them only when the user asked for a different model or effort.",
 			"warp_launch_session: never guess or invent a model id — use one it lists/accepts, or omit it.",
 			"warp_launch_session: when it returns declinedWithFeedback, treat the user's note as the correction, apply it, and retry the launch once; if declined again, stop and ask.",
+			"warp_launch_session: pass escalation \"launcher\" only for a session you supervise — a fan-out of workers you will answer for; the child then asks you, blocking, instead of the user, and you escalate to the user yourself. Omit it for a session the user drives directly.",
 			"warp_launch_session: a launched session is reachable over pi-intercom by the session id in the result; message it only when the user asks you to.",
 		],
 		// Pi's extension dialogs share one slot: a parallel call's confirm would replace this one and leave it unresolved forever.
@@ -630,6 +692,13 @@ function buildTool(pi: ExtensionAPI, { modelRefs, convention }: { modelRefs: rea
 			model: modelParameter(modelRefs),
 			thinking: Type.Optional(StringEnum(THINKING_LEVELS, { description: "Thinking level. Omit to inherit this session's." })),
 			name: nameParameter({ convention }),
+			escalation: Type.Optional(
+				StringEnum(ESCALATION_MODES, {
+					description:
+						'Who the new session escalates to. "user" (default): it reports blockers in its own tab and messages you only when the user tells it to. ' +
+						'"launcher": it asks this session, blocking, whenever it is blocked — choose this when you launched it as a worker you will answer for, and escalate to the user yourself.',
+				}),
+			),
 			cwd: Type.Optional(
 				Type.String({ description: "Working directory for the new session. Defaults to the current cwd." }),
 			),
@@ -651,7 +720,7 @@ function buildTool(pi: ExtensionAPI, { modelRefs, convention }: { modelRefs: rea
 			const launch = resolveLaunch({
 				ctx,
 				settings: launchSettings(pi),
-				requested: { model: params.model, thinking: params.thinking },
+				requested: { model: params.model, thinking: params.thinking, escalation: params.escalation },
 			});
 			const cwd = await resolveCwd({ ctx, cwd: params.cwd });
 			// pi-intercom is a separate package: only promise it when this session actually has it.
@@ -679,7 +748,7 @@ function buildTool(pi: ExtensionAPI, { modelRefs, convention }: { modelRefs: rea
 				name,
 				cwd,
 				prompt,
-				handoff: launcherHandoff({ ctx, intercom }),
+				handoff: launcherHandoff({ ctx, intercom, escalation: launch.escalation }),
 				intercom,
 			});
 		},

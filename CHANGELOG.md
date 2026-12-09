@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.10.0]
+
+- `warp-session-launcher` — add an `escalation` parameter, so the "Your launcher" block stops contradicting an orchestrator that launched the child. The block was written for the single-tab case and hardcoded all four parts of the contract — the human is first responder, `send` with `noWake`, never `ask` — which are all wrong when the launcher is a supervising session: `noWake` plus never-`ask` leaves the child queueing its question into a mailbox nobody reads until the orchestrator's next turn, a deadlock rather than a preference. `escalation: "launcher"` makes the calling session the first responder, has the child `ask` it, blocking, when it is blocked (falling back to `send` when the ask is refused or times out), and tells it the launcher escalates to the human itself. The launch result follows the mode: it now tells the launcher to answer asks with `reply` (`pending` when several children wait) instead of "it was told never to message you". `"user"` is the default and keeps today's block byte for byte; the mode is resolved like model and thinking, so the approval dialog shows it and the declined-note retry carries it.
+
 ## [1.9.1]
 
 - `auto-session-name` — remove the unused `selection: "model"` path: the candidate lists, the select prompt, its parser and validators, and the `selection` and `maxTicketCandidates` settings that only it read. Ticket and verb always come from the deterministic first match, which is what every profile was running. Also drops the deferred `ui.setTitle` after a rename, dead now that the topic lands at the settle, after rpiv-warp has stopped its spinner: pi's own title write on the rename is the last one. 627 → 452 lines, same behaviour.

@@ -30,7 +30,7 @@ Commands:
 ### warp-session-launcher
 
 Lets the agent open a new, independent interactive pi session in a new Warp
-tab, with a chosen model, thinking level, name and prompt. Warp's
+tab, with a chosen model, thinking level, escalation, name and prompt. Warp's
 `warp://action/new_tab` URI cannot run a command, so the extension writes a
 single tab config (`~/.warp/tab_configs/pi_warp_session_launcher.toml`) and
 opens it via `warp://tab_config/<name>`. Only registers inside Warp on macOS,
@@ -60,14 +60,41 @@ example, so updating the settings re-teaches every new session without stale
 prompts. Without the key, a generic description applies.
 
 Every launched prompt ends with a "Your launcher" block naming the parent
-session, so a child knows who it answers to. When `pi-intercom` is installed,
-the block also carries the one crossing the human authorises —
-`intercom({ action: "send", to: "<parent>", noWake: true, … })`, used only when
-the human says "ask your parent" — and the launch result gives the launcher the
-child's session id to answer with. `ask` is ruled out on purpose: it would let
-the launcher reply without the human reading the question, and it blocks the
-child. Without `pi-intercom` the block degrades to naming the launcher instead
-of promising a tool the session does not have.
+session, so a child knows who it answers to. `escalation` decides the rest of
+the contract, and defaults to the single-tab case:
+
+- `"user"` — the human is the first responder: report blockers in the tab and,
+  when they say "ask your parent", `intercom({ action: "send", to: "<parent>",
+  noWake: true, … })`. `ask` is ruled out on purpose here: it would let the
+  launcher reply without the human reading the question, and it blocks the
+  child.
+- `"launcher"` — the calling session is the first responder, for a child
+  launched as a worker whose questions the launcher has the context to answer.
+  The child uses `intercom({ action: "ask", to: "<parent>", … })` when it is
+  blocked, falls back to `send` if the ask is refused or times out, and
+  escalates no further: the launcher escalates to the human itself.
+
+The launch result follows the same mode: with `"user"` it tells the launcher
+when it may message the child, with `"launcher"` it tells it to answer the
+child's asks with `reply` (`pending` when several children wait). The mode is
+resolved like model and thinking, so the approval dialog shows it and the
+declined-note retry carries it. Without `pi-intercom` the block degrades to
+naming the launcher instead of promising a tool the session does not have.
+
+How to ask for one — the phrasing carries the parameters:
+
+- A fresh tab you drive yourself: *"spin up a new session for NUM-123 and fix
+  the flaky test"* — `escalation` stays `user`.
+- Workers the current session supervises: *"launch three sessions on X, Y and Z
+  that escalate to you, not to me"* — it passes `escalation: "launcher"`, and
+  those tabs ask it instead of you.
+- Another model or effort: add *"on sonnet at high effort"* to either.
+- Another directory: add *"in ~/code/aircall/core/numbers"*.
+- A launch you want changed: decline with "Reject with a note to the agent" and
+  say what to change; it relaunches once with your correction.
+
+One call opens one tab; every launch is approved by you first, and the dialog
+shows the model, thinking level and escalation it would really use.
 
 ### warp-subagent-status
 
